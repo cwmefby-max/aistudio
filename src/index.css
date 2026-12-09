@@ -11,3 +11,36 @@
     font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   }
 }
+
+@keyframes starter-ride-cycle {
+  0% {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+    animation-timing-function: cubic-bezier(0.55, 0.055, 0.675, 0.19);
+  }
+  46% {
+    transform: translate3d(120%, 0, 0);
+    opacity: 1;
+  }
+  47% {
+    transform: translate3d(120%, 0, 0);
+    opacity: 0;
+  }
+  52% {
+    transform: translate3d(-120%, 0, 0);
+    opacity: 0;
+  }
+  53% {
+    transform: translate3d(-120%, 0, 0);
+    opacity: 1;
+    animation-timing-function: cubic-bezier(0.215, 0.61, 0.355, 1);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+  }
+}
+
+.animate-starter-ride {
+  animation: starter-ride-cycle 1.6s 1 both;
+}

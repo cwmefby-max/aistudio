@@ -68,7 +68,7 @@ class MainNavigator extends StatefulWidget {
 }
 
 class _MainNavigatorState extends State<MainNavigator>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   // Core hardware & UI states preserved from GitHub repo
   bool isLocked = true;
   bool isRelayOn = false;
@@ -95,12 +95,56 @@ class _MainNavigatorState extends State<MainNavigator>
   // Bottom navigation tab (0: Vehicle, 1: Map, 2: Telemetry, 3: Settings)
   int _selectedNavIndex = 0;
 
+  // Vehicle image override timers (3s preview for Seat and Fuel)
+  bool _showSeatImage = false;
+  bool _showFuelImage = false;
+  Timer? _seatImageTimer;
+  Timer? _fuelImageTimer;
+  bool _assetsPrecached = false;
+  String? _unitStatusText;
+
+  // One-shot horizontal starter slide animation (vertical position locked)
+  late final AnimationController _starterSlideController;
+  late final Animation<double> _starterSlideFactor;
+  late final Animation<double> _starterOpacityFactor;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _applyImmersiveFullscreen();
     _mapController = MapController();
+
+    _starterSlideController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1600),
+    );
+    _starterSlideFactor = TweenSequence<double>([
+      TweenSequenceItem(
+        tween: Tween<double>(begin: 0.0, end: 1.2)
+            .chain(CurveTween(curve: Curves.easeInCubic)),
+        weight: 46,
+      ),
+      TweenSequenceItem(
+        tween: ConstantTween<double>(1.2),
+        weight: 3,
+      ),
+      TweenSequenceItem(
+        tween: ConstantTween<double>(-1.2),
+        weight: 3,
+      ),
+      TweenSequenceItem(
+        tween: Tween<double>(begin: -1.2, end: 0.0)
+            .chain(CurveTween(curve: Curves.easeOutCubic)),
+        weight: 48,
+      ),
+    ]).animate(_starterSlideController);
+
+    _starterOpacityFactor = TweenSequence<double>([
+      TweenSequenceItem(tween: ConstantTween<double>(1.0), weight: 46),
+      TweenSequenceItem(tween: ConstantTween<double>(0.0), weight: 6),
+      TweenSequenceItem(tween: ConstantTween<double>(1.0), weight: 48),
+    ]).animate(_starterSlideController);
 
     _vehicleInfoTimer = Timer.periodic(const Duration(seconds: 10), (_) {
       if (mounted) {
@@ -205,13 +249,13 @@ class _MainNavigatorState extends State<MainNavigator>
     final mqttService = Provider.of<MQTTService>(context, listen: false);
     mqttService.publish('iot/alarm', 'TRIGGER');
 
-    setState(() {
-      isAlarmAnimating = true;
-    });
-
     for (int i = 0; i < 30; i++) {
       if (!mounted) return;
-      setState(() => isAlarmOn = true);
+      setState(() {
+        isAlarmAnimating = true;
+        isAlarmOn = true;
+        _unitStatusText = 'ALARM';
+      });
       await Future.delayed(const Duration(milliseconds: 600));
 
       if (!mounted) return;
@@ -221,6 +265,7 @@ class _MainNavigatorState extends State<MainNavigator>
 
     if (!mounted) return;
     setState(() {
+      isAlarmOn = false;
       isAlarmAnimating = false;
     });
   }
@@ -246,6 +291,65 @@ class _MainNavigatorState extends State<MainNavigator>
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
   }
 
+  void _triggerSeatImagePreview() {
+    _seatImageTimer?.cancel();
+    _fuelImageTimer?.cancel();
+    setState(() {
+      _showFuelImage = false;
+      _showSeatImage = true;
+    });
+    _seatImageTimer = Timer(const Duration(seconds: 3), () {
+      if (!mounted) return;
+      setState(() => _showSeatImage = false);
+    });
+  }
+
+  void _triggerFuelImagePreview() {
+    _fuelImageTimer?.cancel();
+    _seatImageTimer?.cancel();
+    setState(() {
+      _showSeatImage = false;
+      _showFuelImage = true;
+    });
+    _fuelImageTimer = Timer(const Duration(seconds: 3), () {
+      if (!mounted) return;
+      setState(() => _showFuelImage = false);
+    });
+  }
+
+  int _resolveVehicleImageIndex() {
+    if (isAlarmOn) {
+      return 4; // assets/images/alarm.png
+    }
+    if (isRelayOn) {
+      return 1; // assets/images/on.png
+    }
+    if (_showSeatImage) {
+      return 2; // assets/images/seat.png
+    }
+    if (_showFuelImage) {
+      return 3; // assets/images/fuel.png
+    }
+    return 0; // assets/images/off.png
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_assetsPrecached) {
+      _assetsPrecached = true;
+      for (final assetPath in const [
+        'assets/images/off.png',
+        'assets/images/on.png',
+        'assets/images/seat.png',
+        'assets/images/fuel.png',
+        'assets/images/alarm.png',
+      ]) {
+        precacheImage(AssetImage(assetPath), context);
+      }
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
@@ -253,10 +357,18 @@ class _MainNavigatorState extends State<MainNavigator>
     }
   }
 
+  void _triggerStarterSlideAnimation() {
+    if (_starterSlideController.isAnimating) return;
+    _starterSlideController.forward(from: 0.0);
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _vehicleInfoTimer?.cancel();
+    _seatImageTimer?.cancel();
+    _fuelImageTimer?.cancel();
+    _starterSlideController.dispose();
     _positionStream?.cancel();
     _mapController.dispose();
     super.dispose();
@@ -332,8 +444,9 @@ class _MainNavigatorState extends State<MainNavigator>
                           children: [
                             Text(
                               isDeviceOffline
-                                  ? 'ESP32 Offline · Menunggu koneksi iot/status/device'
-                                  : 'Terhubung · Status unit: ${mqttService.statusPower}',
+                                  ? 'ESP32 OFFLINE'
+                                  : (_unitStatusText ??
+                                      (isRelayOn ? 'ON' : 'OFF')),
                               style: TextStyle(
                                 color: isDeviceOffline
                                     ? const Color(0xFFFF7675)
@@ -480,14 +593,14 @@ class _MainNavigatorState extends State<MainNavigator>
     required double heroHeight,
     required double viewportWidth,
   }) {
-    final String line1 = isAlarmOn
+    final String line1 = isAlarmAnimating
         ? 'ALARM'
         : isDeviceOffline
             ? 'UNIT'
             : isRelayOn
                 ? 'READY'
                 : 'ALL';
-    final String line2 = isAlarmOn
+    final String line2 = isAlarmAnimating
         ? 'ACTIVE'
         : isDeviceOffline
             ? 'OFFLINE'
@@ -495,13 +608,14 @@ class _MainNavigatorState extends State<MainNavigator>
                 ? 'TO GO'
                 : 'GOOD';
 
-    final double headlineSize = (heroHeight * 0.175).clamp(46.0, 66.0);
-    final double headlineTop = (heroHeight * 0.155).clamp(40.0, 62.0);
-    final double carWidth = (viewportWidth * 0.85).clamp(270.0, 410.0);
-    final double carHeight = (heroHeight * 0.68).clamp(175.0, 290.0);
+    final double headlineSize = (heroHeight * 0.17).clamp(44.0, 62.0);
+    final double headlineTop = (heroHeight * 0.145).clamp(38.0, 58.0);
+    final double bikeWidth = (viewportWidth * 0.98).clamp(300.0, 450.0);
+    final double bikeHeight = (heroHeight * 0.76).clamp(190.0, 320.0);
 
     return Container(
       height: heroHeight,
+      clipBehavior: Clip.hardEdge,
       decoration: const BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topCenter,
@@ -516,7 +630,7 @@ class _MainNavigatorState extends State<MainNavigator>
         ),
       ),
       child: Stack(
-        clipBehavior: Clip.none,
+        clipBehavior: Clip.hardEdge,
         children: [
           // Top-left Check Status badge showing live APP & ESP link state
           Positioned(
@@ -585,53 +699,45 @@ class _MainNavigatorState extends State<MainNavigator>
             ),
           ),
 
-          // Real white studio vehicle asset with seamless edge fade
+          // Dynamic state-driven motorcycle PNG (off, on, seat, fuel, alarm)
+          // IndexedStack keeps all 5 decoded textures live for zero-lag sync with ALARM ACTIVE text
           Positioned(
-            right: -12,
-            bottom: 0,
-            width: carWidth,
-            height: carHeight,
+            right: -4,
+            bottom: 4,
+            width: bikeWidth,
+            height: bikeHeight,
             child: IgnorePointer(
-              child: ShaderMask(
-                blendMode: BlendMode.dstIn,
-                shaderCallback: (Rect bounds) {
-                  return const LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      Colors.transparent,
-                      Colors.white,
-                      Colors.white,
-                      Colors.transparent,
-                    ],
-                    stops: [0.0, 0.28, 0.86, 1.0],
-                  ).createShader(bounds);
+              child: AnimatedBuilder(
+                animation: _starterSlideController,
+                builder: (context, child) {
+                  final double dx = _starterSlideFactor.value * viewportWidth;
+                  return Opacity(
+                    opacity: _starterOpacityFactor.value,
+                    child: Transform.translate(
+                      offset: Offset(dx, 0),
+                      child: child,
+                    ),
+                  );
                 },
-                child: ShaderMask(
-                  blendMode: BlendMode.dstIn,
-                  shaderCallback: (Rect bounds) {
-                    return const LinearGradient(
-                      begin: Alignment.centerLeft,
-                      end: Alignment.centerRight,
-                      colors: [
-                        Colors.transparent,
-                        Colors.white,
-                        Colors.white,
-                      ],
-                      stops: [0.0, 0.16, 1.0],
-                    ).createShader(bounds);
-                  },
-                  child: ClipRect(
-                    child: Transform.scale(
-                      scale: 1.22,
-                      alignment: const Alignment(0.0, 0.55),
-                      child: Image.asset(
-                        'assets/images/white_electric_suv_studio.jpg',
-                        fit: BoxFit.cover,
-                        alignment: const Alignment(0.0, 0.55),
+                child: IndexedStack(
+                  index: _resolveVehicleImageIndex(),
+                  sizing: StackFit.expand,
+                  children: [
+                    for (final path in const [
+                      'assets/images/off.png',
+                      'assets/images/on.png',
+                      'assets/images/seat.png',
+                      'assets/images/fuel.png',
+                      'assets/images/alarm.png',
+                    ])
+                      Image.asset(
+                        path,
+                        fit: BoxFit.contain,
+                        alignment: Alignment.bottomRight,
+                        gaplessPlayback: true,
                         errorBuilder: (context, error, stackTrace) {
                           return CustomPaint(
-                            size: Size(carWidth, carHeight),
+                            size: Size(bikeWidth, bikeHeight),
                             painter: _ElectricSuvVectorPainter(
                               headlightsOn: isRelayOn || isStartActive,
                               alarmActive: isAlarmOn,
@@ -639,8 +745,7 @@ class _MainNavigatorState extends State<MainNavigator>
                           );
                         },
                       ),
-                    ),
-                  ),
+                  ],
                 ),
               ),
             ),
@@ -794,7 +899,10 @@ class _MainNavigatorState extends State<MainNavigator>
                     'iot/lock',
                     newState ? 'LOCKED' : 'UNLOCK',
                   );
-                  setState(() => isLocked = newState);
+                  setState(() {
+                    isLocked = newState;
+                    _unitStatusText = newState ? 'LOCKED' : 'UNLOCKED';
+                  });
                   _saveButtonState('isLocked', newState);
                 }
               },
@@ -820,8 +928,12 @@ class _MainNavigatorState extends State<MainNavigator>
                   if (val) {
                     _vibrateInstan();
                     mqttService.publish('iot/seat', 'TRIGGER');
+                    _triggerSeatImagePreview();
                   }
-                  setState(() => isSeatActive = val);
+                  setState(() {
+                    isSeatActive = val;
+                    if (val) _unitStatusText = 'SEAT';
+                  });
                 }
               },
               child: CustomPaint(
@@ -845,8 +957,12 @@ class _MainNavigatorState extends State<MainNavigator>
                   if (val) {
                     Vibration.vibrate(duration: 500);
                     mqttService.publish('iot/starter', 'TRIGGER');
+                    _triggerStarterSlideAnimation();
                   }
-                  setState(() => isStartActive = val);
+                  setState(() {
+                    isStartActive = val;
+                    if (val) _unitStatusText = 'STARTER';
+                  });
                 }
               },
               child: CustomPaint(
@@ -870,8 +986,12 @@ class _MainNavigatorState extends State<MainNavigator>
                   if (val) {
                     _vibrateInstan();
                     mqttService.publish('iot/fuel', 'TRIGGER');
+                    _triggerFuelImagePreview();
                   }
-                  setState(() => isFuelActive = val);
+                  setState(() {
+                    isFuelActive = val;
+                    if (val) _unitStatusText = 'FUEL';
+                  });
                 }
               },
               child: CustomPaint(
@@ -897,7 +1017,20 @@ class _MainNavigatorState extends State<MainNavigator>
                   _vibrateInstan();
                   final newState = !isRelayOn;
                   mqttService.publish('iot/power', newState ? 'ON' : 'OFF');
-                  setState(() => isRelayOn = newState);
+                  if (newState) {
+                    _seatImageTimer?.cancel();
+                    _fuelImageTimer?.cancel();
+                  } else {
+                    _starterSlideController.reset();
+                  }
+                  setState(() {
+                    isRelayOn = newState;
+                    _unitStatusText = newState ? 'ON' : 'OFF';
+                    if (newState) {
+                      _showSeatImage = false;
+                      _showFuelImage = false;
+                    }
+                  });
                   _saveButtonState('isRelayOn', newState);
                 }
               },

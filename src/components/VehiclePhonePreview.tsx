@@ -19,20 +19,46 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
   const [isSeatActive, setIsSeatActive] = useState(false);
   const [isStarterActive, setIsStarterActive] = useState(false);
   const [isFuelActive, setIsFuelActive] = useState(false);
+  const [showSeatImage, setShowSeatImage] = useState(false);
+  const [showFuelImage, setShowFuelImage] = useState(false);
+  const [isStarterSliding, setIsStarterSliding] = useState(false);
   const [activeNav, setActiveNav] = useState<number>(0);
   const [vehicleLabelIndex, setVehicleLabelIndex] = useState(0);
-  const [statusMessage, setStatusMessage] = useState(
-    'Terhubung · Status unit: OFF'
-  );
+  const [statusMessage, setStatusMessage] = useState('OFF');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [imageFailed, setImageFailed] = useState(false);
 
   const alarmTimerRef = useRef<number | null>(null);
+  const seatImageTimerRef = useRef<number | null>(null);
+  const fuelImageTimerRef = useRef<number | null>(null);
+  const starterSlideTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    const assetUrls = [
+      '/assets/aistudio/off_7cb7e70a.png',
+      '/assets/aistudio/on_6c1344e1.png',
+      '/assets/aistudio/seat_dcb7aa10.png',
+      '/assets/aistudio/fuel_02811d02.png',
+      '/assets/aistudio/alarm_97266a30.png',
+    ];
+    assetUrls.forEach((src) => {
+      const img = new window.Image();
+      img.src = src;
+      img.decode?.().catch(() => {});
+    });
+
     return () => {
       if (alarmTimerRef.current) {
         window.clearTimeout(alarmTimerRef.current);
+      }
+      if (seatImageTimerRef.current) {
+        window.clearTimeout(seatImageTimerRef.current);
+      }
+      if (fuelImageTimerRef.current) {
+        window.clearTimeout(fuelImageTimerRef.current);
+      }
+      if (starterSlideTimerRef.current) {
+        window.clearTimeout(starterSlideTimerRef.current);
       }
     };
   }, []);
@@ -53,18 +79,38 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
     }, 2200);
   };
 
+  const triggerSeatPreview = () => {
+    if (seatImageTimerRef.current) window.clearTimeout(seatImageTimerRef.current);
+    if (fuelImageTimerRef.current) window.clearTimeout(fuelImageTimerRef.current);
+    setShowFuelImage(false);
+    setShowSeatImage(true);
+    seatImageTimerRef.current = window.setTimeout(() => {
+      setShowSeatImage(false);
+    }, 3000);
+  };
+
+  const triggerFuelPreview = () => {
+    if (fuelImageTimerRef.current) window.clearTimeout(fuelImageTimerRef.current);
+    if (seatImageTimerRef.current) window.clearTimeout(seatImageTimerRef.current);
+    setShowSeatImage(false);
+    setShowFuelImage(true);
+    fuelImageTimerRef.current = window.setTimeout(() => {
+      setShowFuelImage(false);
+    }, 3000);
+  };
+
   const triggerAlarm = () => {
     if (alarmDisabled) {
-      if (isDeviceOffline) triggerToast('ESP32 sedang offline');
+      if (isDeviceOffline) triggerToast('ESP32 OFFLINE');
       return;
     }
 
-    onControlTriggered?.('alarm', 'PUB iot/alarm -> TRIGGER');
-    triggerToast('PUB iot/alarm -> TRIGGER');
+    onControlTriggered?.('alarm', 'ALARM');
+    triggerToast('ALARM');
     setIsAlarmAnimating(true);
 
     let step = 0;
-    const maxSteps = 12; // 6 visual blink cycles in preview
+    const maxSteps = 60; // 30 full blink cycles (600ms red/alarm.png, 100ms white/base)
     const tick = () => {
       if (step >= maxSteps) {
         setIsAlarmOn(false);
@@ -74,76 +120,81 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
       const nextOn = step % 2 === 0;
       setIsAlarmOn(nextOn);
       step += 1;
-      alarmTimerRef.current = window.setTimeout(tick, nextOn ? 450 : 120);
+      alarmTimerRef.current = window.setTimeout(tick, nextOn ? 600 : 100);
     };
     tick();
   };
 
   const handleLockToggle = () => {
     if (lockDisabled) {
-      triggerToast(
-        isDeviceOffline
-          ? 'ESP32 offline'
-          : 'Matikan power unit (OFF) sebelum mengunci'
-      );
+      triggerToast(isDeviceOffline ? 'ESP32 OFFLINE' : 'MATIKAN UNIT (OFF)');
       return;
     }
     const nextLocked = !isLocked;
     setIsLocked(nextLocked);
-    const payload = nextLocked ? 'LOCKED' : 'UNLOCK';
-    onControlTriggered?.('lock', `PUB iot/lock -> ${payload}`);
-    triggerToast(`PUB iot/lock -> ${payload}`);
+    const label = nextLocked ? 'LOCKED' : 'UNLOCKED';
+    onControlTriggered?.('lock', label);
+    triggerToast(label);
   };
 
   const handlePowerToggle = () => {
     if (powerDisabled) {
-      triggerToast(
-        isDeviceOffline
-          ? 'ESP32 offline'
-          : 'Buka kunci (UNLOCK) terlebih dahulu untuk menyalakan unit'
-      );
+      triggerToast(isDeviceOffline ? 'ESP32 OFFLINE' : 'UNLOCK DULU');
       return;
     }
     const nextRelay = !isRelayOn;
+    if (nextRelay) {
+      if (seatImageTimerRef.current) window.clearTimeout(seatImageTimerRef.current);
+      if (fuelImageTimerRef.current) window.clearTimeout(fuelImageTimerRef.current);
+      setShowSeatImage(false);
+      setShowFuelImage(false);
+    } else {
+      if (starterSlideTimerRef.current) window.clearTimeout(starterSlideTimerRef.current);
+      setIsStarterSliding(false);
+    }
     setIsRelayOn(nextRelay);
-    const payload = nextRelay ? 'ON' : 'OFF';
-    onControlTriggered?.('power', `PUB iot/power -> ${payload}`);
-    triggerToast(`PUB iot/power -> ${payload}`);
+    const label = nextRelay ? 'ON' : 'OFF';
+    onControlTriggered?.('power', label);
+    triggerToast(label);
+  };
+
+  const triggerStarterSlide = () => {
+    if (isStarterSliding) return;
+    setIsStarterSliding(true);
+    if (starterSlideTimerRef.current) window.clearTimeout(starterSlideTimerRef.current);
+    starterSlideTimerRef.current = window.setTimeout(() => {
+      setIsStarterSliding(false);
+    }, 1600);
   };
 
   const handleHoldStart = (key: 'seat' | 'starter' | 'fuel') => {
     if (key === 'seat') {
       if (seatDisabled) {
-        triggerToast(
-          isDeviceOffline ? 'ESP32 offline' : 'Matikan unit (OFF) untuk buka jok'
-        );
+        triggerToast(isDeviceOffline ? 'ESP32 OFFLINE' : 'MATIKAN UNIT (OFF)');
         return;
       }
       setIsSeatActive(true);
-      onControlTriggered?.('seat', 'PUB iot/seat -> TRIGGER');
-      triggerToast('PUB iot/seat -> TRIGGER');
+      triggerSeatPreview();
+      onControlTriggered?.('seat', 'SEAT');
+      triggerToast('SEAT');
     } else if (key === 'starter') {
       if (starterDisabled) {
-        triggerToast(
-          isDeviceOffline
-            ? 'ESP32 offline'
-            : 'Nyalakan power unit (ON) sebelum starter'
-        );
+        triggerToast(isDeviceOffline ? 'ESP32 OFFLINE' : 'NYALAKAN UNIT (ON)');
         return;
       }
       setIsStarterActive(true);
-      onControlTriggered?.('starter', 'PUB iot/starter -> TRIGGER');
-      triggerToast('PUB iot/starter -> TRIGGER');
+      triggerStarterSlide();
+      onControlTriggered?.('starter', 'STARTER');
+      triggerToast('STARTER');
     } else if (key === 'fuel') {
       if (fuelDisabled) {
-        triggerToast(
-          isDeviceOffline ? 'ESP32 offline' : 'Matikan unit (OFF) untuk buka tangki'
-        );
+        triggerToast(isDeviceOffline ? 'ESP32 OFFLINE' : 'MATIKAN UNIT (OFF)');
         return;
       }
       setIsFuelActive(true);
-      onControlTriggered?.('fuel', 'PUB iot/fuel -> TRIGGER');
-      triggerToast('PUB iot/fuel -> TRIGGER');
+      triggerFuelPreview();
+      onControlTriggered?.('fuel', 'FUEL');
+      triggerToast('FUEL');
     }
   };
 
@@ -153,14 +204,36 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
     if (key === 'fuel') setIsFuelActive(false);
   };
 
-  const heroLine1 = isAlarmOn
+  const activeVehicleKey: 'off' | 'on' | 'seat' | 'fuel' | 'alarm' = isAlarmOn
+    ? 'alarm'
+    : isRelayOn
+    ? 'on'
+    : showSeatImage
+    ? 'seat'
+    : showFuelImage
+    ? 'fuel'
+    : 'off';
+
+  const vehicleAssets: Array<{
+    key: 'off' | 'on' | 'seat' | 'fuel' | 'alarm';
+    src: string;
+    alt: string;
+  }> = [
+    { key: 'off', src: '/assets/aistudio/off_7cb7e70a.png', alt: 'Aerox 155 VVA OFF' },
+    { key: 'on', src: '/assets/aistudio/on_6c1344e1.png', alt: 'Aerox 155 VVA ON' },
+    { key: 'seat', src: '/assets/aistudio/seat_dcb7aa10.png', alt: 'Aerox 155 VVA Seat Open' },
+    { key: 'fuel', src: '/assets/aistudio/fuel_02811d02.png', alt: 'Aerox 155 VVA Fuel Open' },
+    { key: 'alarm', src: '/assets/aistudio/alarm_97266a30.png', alt: 'Aerox 155 VVA Alarm Blink' },
+  ];
+
+  const heroLine1 = isAlarmAnimating
     ? 'ALARM'
     : isDeviceOffline
     ? 'UNIT'
     : isRelayOn
     ? 'READY'
     : 'ALL';
-  const heroLine2 = isAlarmOn
+  const heroLine2 = isAlarmAnimating
     ? 'ACTIVE'
     : isDeviceOffline
     ? 'OFFLINE'
@@ -181,9 +254,7 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
             const next = !isDeviceOnline;
             setIsDeviceOnline(next);
             setStatusMessage(
-              next
-                ? `Terhubung · Status unit: ${isRelayOn ? 'ON' : 'OFF'}`
-                : 'ESP32 Offline · Menunggu koneksi iot/status/device'
+              next ? (isRelayOn ? 'ON' : 'OFF') : 'ESP32 OFFLINE'
             );
           }}
           className={`min-h-[30px] rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
@@ -208,7 +279,7 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
                 onClick={triggerAlarm}
                 title="Trigger Alarm (iot/alarm)"
                 aria-label="Trigger Alarm"
-                className={`flex h-11 w-11 items-center justify-center rounded-md transition-all hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 ${
+                className={`flex h-11 w-11 items-center justify-center rounded-md hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 ${
                   alarmDisabled && !isAlarmOn ? 'opacity-40' : 'opacity-100'
                 } ${activeHighlight === 'alarm' ? 'bg-white/15' : ''} ${
                   isAlarmOn ? 'text-[#FF7675]' : 'text-white'
@@ -279,7 +350,7 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
 
                   <div className="pointer-events-none relative z-10 mt-3 pl-3.5">
                     <div
-                      className={`text-[54px] font-extrabold leading-[0.92] tracking-[-0.03em] transition-colors ${
+                      className={`text-[54px] font-extrabold leading-[0.92] tracking-[-0.03em] ${
                         isAlarmOn ? 'text-[#FF7675]' : 'text-white'
                       }`}
                     >
@@ -289,24 +360,26 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
                     </div>
                   </div>
 
-                  <div className="pointer-events-none absolute -right-4 bottom-0 z-10 h-[215px] w-[325px] overflow-hidden">
+                  <div
+                    className={`pointer-events-none absolute -right-1 bottom-1 z-10 h-[230px] w-[352px] overflow-visible ${
+                      isStarterSliding ? 'animate-starter-ride' : ''
+                    }`}
+                  >
                     {!imageFailed ? (
-                      <>
+                      vehicleAssets.map((asset) => (
                         <img
-                          src="/src/assets/images/white_electric_suv_studio_1796815888038.jpg"
-                          alt="Vehicle studio render"
+                          key={asset.key}
+                          src={asset.src}
+                          alt={asset.alt}
+                          loading="eager"
+                          decoding="sync"
                           referrerPolicy="no-referrer"
                           onError={() => setImageFailed(true)}
-                          className="h-full w-full scale-[1.22] object-cover object-[50%_78%]"
+                          className={`absolute inset-0 h-full w-full object-contain object-bottom ${
+                            activeVehicleKey === asset.key ? 'opacity-100' : 'opacity-0'
+                          }`}
                         />
-                        <div
-                          className="absolute inset-0"
-                          style={{
-                            background:
-                              'linear-gradient(180deg, #434547 0%, rgba(56,58,60,0.45) 26%, rgba(22,23,25,0) 48%, rgba(22,23,25,0.85) 95%, #161719 100%), linear-gradient(90deg, rgba(44,46,48,0.88) 0%, rgba(44,46,48,0) 20%)',
-                          }}
-                        />
-                      </>
+                      ))
                     ) : (
                       <div className="flex h-full w-full items-center justify-center rounded-lg bg-gradient-to-br from-[#2A2C2E] to-[#1A1C1E]">
                         <span className="text-xs font-medium text-zinc-400">
