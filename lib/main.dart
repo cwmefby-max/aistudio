@@ -18,12 +18,14 @@ void main() {
     DeviceOrientation.portraitUp,
     DeviceOrientation.portraitDown,
   ]);
+  SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
   SystemChrome.setSystemUIOverlayStyle(
     const SystemUiOverlayStyle(
       statusBarColor: Colors.transparent,
       statusBarIconBrightness: Brightness.light,
       statusBarBrightness: Brightness.dark,
-      systemNavigationBarColor: Color(0xFF161719),
+      systemNavigationBarColor: Colors.transparent,
+      systemNavigationBarDividerColor: Colors.transparent,
       systemNavigationBarIconBrightness: Brightness.light,
     ),
   );
@@ -66,7 +68,7 @@ class MainNavigator extends StatefulWidget {
 }
 
 class _MainNavigatorState extends State<MainNavigator>
-    with TickerProviderStateMixin {
+    with WidgetsBindingObserver {
   // Core hardware & UI states preserved from GitHub repo
   bool isLocked = true;
   bool isRelayOn = false;
@@ -86,9 +88,7 @@ class _MainNavigatorState extends State<MainNavigator>
   late MapController _mapController;
   bool _isMapFollowing = true;
 
-  // Vehicle label switcher & scan animation
-  late AnimationController _scanController;
-  bool _showScanAnim = false;
+  // Vehicle label switcher
   Timer? _vehicleInfoTimer;
   int _vehicleLabelIndex = 0;
 
@@ -98,11 +98,9 @@ class _MainNavigatorState extends State<MainNavigator>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _applyImmersiveFullscreen();
     _mapController = MapController();
-    _scanController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 800),
-    );
 
     _vehicleInfoTimer = Timer.periodic(const Duration(seconds: 10), (_) {
       if (mounted) {
@@ -199,15 +197,6 @@ class _MainNavigatorState extends State<MainNavigator>
     HapticFeedback.lightImpact();
   }
 
-  Future<void> _triggerScan() async {
-    setState(() => _showScanAnim = true);
-    await _scanController.forward();
-    await _scanController.reverse();
-    if (mounted) {
-      setState(() => _showScanAnim = false);
-    }
-  }
-
   /// Alarm logic preserved from repo:
   /// Publish 'TRIGGER' to 'iot/alarm' and blink bell indicator 30 cycles.
   Future<void> _triggerAlarmAnimation() async {
@@ -253,9 +242,20 @@ class _MainNavigatorState extends State<MainNavigator>
     );
   }
 
+  void _applyImmersiveFullscreen() {
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _applyImmersiveFullscreen();
+    }
+  }
+
   @override
   void dispose() {
-    _scanController.dispose();
+    WidgetsBinding.instance.removeObserver(this);
     _vehicleInfoTimer?.cancel();
     _positionStream?.cancel();
     _mapController.dispose();
@@ -291,42 +291,82 @@ class _MainNavigatorState extends State<MainNavigator>
       children: [
         _buildTopHeader(context, mqttService, isDeviceOffline),
         Expanded(
-          child: SingleChildScrollView(
-            physics: const BouncingScrollPhysics(),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _buildHeroSection(mqttService, isDeviceOffline),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final double h = constraints.maxHeight;
+              final double w = constraints.maxWidth;
+              final double gap = (h * 0.018).clamp(10.0, 18.0);
+              final double bottomPad = (h * 0.022).clamp(12.0, 22.0);
+              final double socPadV = (h * 0.022).clamp(12.0, 18.0);
+              final double controlBarHeight = (h * 0.095).clamp(58.0, 72.0);
+              final double featureCardHeight = (h * 0.195).clamp(112.0, 152.0);
+              final double reservedLowerHeight = 20.0 +
+                  gap +
+                  (socPadV * 2 + 44.0) +
+                  gap +
+                  controlBarHeight +
+                  gap +
+                  featureCardHeight +
+                  bottomPad;
+              final double heroHeight =
+                  (h - reservedLowerHeight).clamp(240.0, 440.0);
+
+              return SingleChildScrollView(
+                physics: const ClampingScrollPhysics(),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: h),
                   child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Text(
-                        isDeviceOffline
-                            ? 'ESP32 Offline · Menunggu koneksi iot/status/device'
-                            : 'Terhubung · Status unit: ${mqttService.statusPower}',
-                        style: TextStyle(
-                          color: isDeviceOffline
-                              ? const Color(0xFFFF7675)
-                              : const Color(0xFFD4D6D9),
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w400,
-                          letterSpacing: 0.1,
+                      _buildHeroSection(
+                        mqttService,
+                        isDeviceOffline,
+                        heroHeight: heroHeight,
+                        viewportWidth: w,
+                      ),
+                      Padding(
+                        padding: EdgeInsets.fromLTRB(16, 0, 16, bottomPad),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              isDeviceOffline
+                                  ? 'ESP32 Offline · Menunggu koneksi iot/status/device'
+                                  : 'Terhubung · Status unit: ${mqttService.statusPower}',
+                              style: TextStyle(
+                                color: isDeviceOffline
+                                    ? const Color(0xFFFF7675)
+                                    : const Color(0xFFD4D6D9),
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w400,
+                                letterSpacing: 0.1,
+                              ),
+                            ),
+                            SizedBox(height: gap),
+                            _buildStateOfChargeCard(
+                              mqttService,
+                              verticalPad: socPadV,
+                            ),
+                            SizedBox(height: gap),
+                            _buildUnitControlBar(
+                              mqttService,
+                              isDeviceOffline,
+                              height: controlBarHeight,
+                            ),
+                            SizedBox(height: gap),
+                            _buildFeatureCardsRow(
+                              mqttService,
+                              cardHeight: featureCardHeight,
+                            ),
+                          ],
                         ),
                       ),
-                      const SizedBox(height: 12),
-                      _buildStateOfChargeCard(mqttService),
-                      const SizedBox(height: 12),
-                      _buildUnitControlBar(mqttService, isDeviceOffline),
-                      const SizedBox(height: 12),
-                      _buildFeatureCardsRow(mqttService),
-                      const SizedBox(height: 20),
                     ],
                   ),
                 ),
-              ],
-            ),
+              );
+            },
           ),
         ),
       ],
@@ -338,15 +378,15 @@ class _MainNavigatorState extends State<MainNavigator>
     MQTTService mqttService,
     bool isDeviceOffline,
   ) {
-    final topPadding = MediaQuery.of(context).padding.top;
+    final double topInset = MediaQuery.paddingOf(context).top;
     final bool alarmDisabled = isAlarmAnimating || isDeviceOffline;
 
     return Container(
       padding: EdgeInsets.only(
-        top: topPadding + 6,
+        top: topInset > 0 ? topInset + 6 : 12,
         left: 16,
         right: 16,
-        bottom: 12,
+        bottom: 10,
       ),
       decoration: const BoxDecoration(
         color: Color(0xFF3A3C3E),
@@ -434,7 +474,12 @@ class _MainNavigatorState extends State<MainNavigator>
     );
   }
 
-  Widget _buildHeroSection(MQTTService mqttService, bool isDeviceOffline) {
+  Widget _buildHeroSection(
+    MQTTService mqttService,
+    bool isDeviceOffline, {
+    required double heroHeight,
+    required double viewportWidth,
+  }) {
     final String line1 = isAlarmOn
         ? 'ALARM'
         : isDeviceOffline
@@ -450,8 +495,13 @@ class _MainNavigatorState extends State<MainNavigator>
                 ? 'TO GO'
                 : 'GOOD';
 
+    final double headlineSize = (heroHeight * 0.175).clamp(46.0, 66.0);
+    final double headlineTop = (heroHeight * 0.155).clamp(40.0, 62.0);
+    final double carWidth = (viewportWidth * 0.85).clamp(270.0, 410.0);
+    final double carHeight = (heroHeight * 0.68).clamp(175.0, 290.0);
+
     return Container(
-      height: 318,
+      height: heroHeight,
       decoration: const BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topCenter,
@@ -470,7 +520,7 @@ class _MainNavigatorState extends State<MainNavigator>
         children: [
           // Top-left Check Status badge showing live APP & ESP link state
           Positioned(
-            top: 14,
+            top: 12,
             left: 16,
             child: GestureDetector(
               onTap: () {
@@ -506,7 +556,7 @@ class _MainNavigatorState extends State<MainNavigator>
 
           // Giant stacked display headline behind vehicle render
           Positioned(
-            top: 52,
+            top: headlineTop,
             left: 14,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -515,7 +565,7 @@ class _MainNavigatorState extends State<MainNavigator>
                   line1,
                   style: TextStyle(
                     color: isAlarmOn ? const Color(0xFFFF7675) : Colors.white,
-                    fontSize: 58,
+                    fontSize: headlineSize,
                     fontWeight: FontWeight.w800,
                     height: 0.94,
                     letterSpacing: -1.5,
@@ -525,7 +575,7 @@ class _MainNavigatorState extends State<MainNavigator>
                   line2,
                   style: TextStyle(
                     color: isAlarmOn ? const Color(0xFFFF7675) : Colors.white,
-                    fontSize: 58,
+                    fontSize: headlineSize,
                     fontWeight: FontWeight.w800,
                     height: 0.94,
                     letterSpacing: -1.5,
@@ -535,36 +585,63 @@ class _MainNavigatorState extends State<MainNavigator>
             ),
           ),
 
-          // Scan ring animation when relay powers ON (preserved from repo)
-          if (_showScanAnim)
-            Positioned(
-              right: 45,
-              bottom: 30,
-              child: AnimatedBuilder(
-                animation: _scanController,
-                builder: (context, child) => SizedBox(
-                  width: 175,
-                  height: 175,
-                  child: CustomPaint(
-                    painter: _DottedCirclePainter(
-                      progress: _scanController.value,
+          // Real white studio vehicle asset with seamless edge fade
+          Positioned(
+            right: -12,
+            bottom: 0,
+            width: carWidth,
+            height: carHeight,
+            child: IgnorePointer(
+              child: ShaderMask(
+                blendMode: BlendMode.dstIn,
+                shaderCallback: (Rect bounds) {
+                  return const LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Colors.transparent,
+                      Colors.white,
+                      Colors.white,
+                      Colors.transparent,
+                    ],
+                    stops: [0.0, 0.28, 0.86, 1.0],
+                  ).createShader(bounds);
+                },
+                child: ShaderMask(
+                  blendMode: BlendMode.dstIn,
+                  shaderCallback: (Rect bounds) {
+                    return const LinearGradient(
+                      begin: Alignment.centerLeft,
+                      end: Alignment.centerRight,
+                      colors: [
+                        Colors.transparent,
+                        Colors.white,
+                        Colors.white,
+                      ],
+                      stops: [0.0, 0.16, 1.0],
+                    ).createShader(bounds);
+                  },
+                  child: ClipRect(
+                    child: Transform.scale(
+                      scale: 1.22,
+                      alignment: const Alignment(0.0, 0.55),
+                      child: Image.asset(
+                        'assets/images/white_electric_suv_studio.jpg',
+                        fit: BoxFit.cover,
+                        alignment: const Alignment(0.0, 0.55),
+                        errorBuilder: (context, error, stackTrace) {
+                          return CustomPaint(
+                            size: Size(carWidth, carHeight),
+                            painter: _ElectricSuvVectorPainter(
+                              headlightsOn: isRelayOn || isStartActive,
+                              alarmActive: isAlarmOn,
+                            ),
+                          );
+                        },
+                      ),
                     ),
                   ),
                 ),
-              ),
-            ),
-
-          // Crisp vector vehicle silhouette (zero missing asset dependency)
-          Positioned(
-            right: -8,
-            bottom: 8,
-            width: 318,
-            height: 205,
-            child: CustomPaint(
-              size: const Size(318, 205),
-              painter: _ElectricSuvVectorPainter(
-                headlightsOn: isRelayOn || isStartActive,
-                alarmActive: isAlarmOn,
               ),
             ),
           ),
@@ -573,9 +650,12 @@ class _MainNavigatorState extends State<MainNavigator>
     );
   }
 
-  Widget _buildStateOfChargeCard(MQTTService mqttService) {
+  Widget _buildStateOfChargeCard(
+    MQTTService mqttService, {
+    double verticalPad = 15,
+  }) {
     return Container(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
+      padding: EdgeInsets.fromLTRB(16, verticalPad, 16, verticalPad - 2),
       decoration: BoxDecoration(
         color: const Color(0xFF252729),
         borderRadius: BorderRadius.circular(4),
@@ -595,7 +675,7 @@ class _MainNavigatorState extends State<MainNavigator>
               ),
             ),
           ),
-          const SizedBox(height: 14),
+          SizedBox(height: verticalPad - 1),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             crossAxisAlignment: CrossAxisAlignment.end,
@@ -680,7 +760,11 @@ class _MainNavigatorState extends State<MainNavigator>
   /// 3. Starter       (iot/starter - hold/tapDown + 500ms vibration)
   /// 4. Fuel          (iot/fuel - hold/tapDown)
   /// 5. On / Off      (iot/power - toggle relay)
-  Widget _buildUnitControlBar(MQTTService mqttService, bool isDeviceOffline) {
+  Widget _buildUnitControlBar(
+    MQTTService mqttService,
+    bool isDeviceOffline, {
+    double height = 62,
+  }) {
     final bool lockDisabled = isRelayOn || isDeviceOffline;
     final bool seatDisabled = isRelayOn || isDeviceOffline;
     final bool starterDisabled = !isRelayOn || isDeviceOffline;
@@ -688,7 +772,7 @@ class _MainNavigatorState extends State<MainNavigator>
     final bool powerDisabled = isLocked || isDeviceOffline;
 
     return Container(
-      height: 62,
+      height: height,
       decoration: BoxDecoration(
         color: const Color(0xFF252729),
         borderRadius: BorderRadius.circular(4),
@@ -699,6 +783,7 @@ class _MainNavigatorState extends State<MainNavigator>
           Expanded(
             child: _UnitTapControlButton(
               tooltip: isLocked ? 'Unlock (iot/lock)' : 'Lock (iot/lock)',
+              height: height,
               isDisabled: lockDisabled,
               isActive: !isLocked,
               onTap: () {
@@ -727,6 +812,7 @@ class _MainNavigatorState extends State<MainNavigator>
           Expanded(
             child: _UnitHoldControlButton(
               tooltip: 'Buka Jok (iot/seat)',
+              height: height,
               isDisabled: seatDisabled,
               isActive: isSeatActive,
               onHoldChanged: (val) {
@@ -751,6 +837,7 @@ class _MainNavigatorState extends State<MainNavigator>
           Expanded(
             child: _UnitHoldControlButton(
               tooltip: 'Starter Mesin (iot/starter)',
+              height: height,
               isDisabled: starterDisabled,
               isActive: isStartActive,
               onHoldChanged: (val) {
@@ -775,6 +862,7 @@ class _MainNavigatorState extends State<MainNavigator>
           Expanded(
             child: _UnitHoldControlButton(
               tooltip: 'Buka Tangki BBM (iot/fuel)',
+              height: height,
               isDisabled: fuelDisabled,
               isActive: isFuelActive,
               onHoldChanged: (val) {
@@ -798,7 +886,10 @@ class _MainNavigatorState extends State<MainNavigator>
           // 5. On / Off (toggle relay, requires UNLOCKED)
           Expanded(
             child: _UnitTapControlButton(
-              tooltip: isRelayOn ? 'Matikan Unit (iot/power)' : 'Nyalakan Unit (iot/power)',
+              tooltip: isRelayOn
+                  ? 'Matikan Unit (iot/power)'
+                  : 'Nyalakan Unit (iot/power)',
+              height: height,
               isDisabled: powerDisabled,
               isActive: isRelayOn,
               onTap: () {
@@ -808,7 +899,6 @@ class _MainNavigatorState extends State<MainNavigator>
                   mqttService.publish('iot/power', newState ? 'ON' : 'OFF');
                   setState(() => isRelayOn = newState);
                   _saveButtonState('isRelayOn', newState);
-                  if (newState) _triggerScan();
                 }
               },
               child: CustomPaint(
@@ -824,11 +914,15 @@ class _MainNavigatorState extends State<MainNavigator>
     );
   }
 
-  Widget _buildFeatureCardsRow(MQTTService mqttService) {
+  Widget _buildFeatureCardsRow(
+    MQTTService mqttService, {
+    double cardHeight = 124,
+  }) {
     return Row(
       children: [
         Expanded(
           child: _FeatureTileCard(
+            height: cardHeight,
             onTap: () => setState(() => _selectedNavIndex = 1),
             icon: CustomPaint(
               size: const Size(26, 22),
@@ -841,6 +935,7 @@ class _MainNavigatorState extends State<MainNavigator>
         const SizedBox(width: 12),
         Expanded(
           child: _FeatureTileCard(
+            height: cardHeight,
             onTap: () => setState(() => _selectedNavIndex = 2),
             icon: CustomPaint(
               size: const Size(26, 22),
@@ -1107,58 +1202,57 @@ class _MainNavigatorState extends State<MainNavigator>
   }
 
   Widget _buildBottomNavBar() {
+    final double bottomInset = MediaQuery.paddingOf(context).bottom;
     return Container(
+      padding: EdgeInsets.only(bottom: bottomInset),
       decoration: const BoxDecoration(
         color: Color(0xFF161719),
         border: Border(
           top: BorderSide(color: Color(0xFF232527), width: 0.5),
         ),
       ),
-      child: SafeArea(
-        top: false,
-        child: SizedBox(
-          height: 58,
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
-            children: [
-              _BottomNavItem(
-                isSelected: _selectedNavIndex == 0,
-                onTap: () => setState(() => _selectedNavIndex = 0),
-                painter: _NavCarIconPainter(
-                  color: _selectedNavIndex == 0
-                      ? Colors.white
-                      : const Color(0xFF8C8F94),
-                ),
+      child: SizedBox(
+        height: 60,
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceAround,
+          children: [
+            _BottomNavItem(
+              isSelected: _selectedNavIndex == 0,
+              onTap: () => setState(() => _selectedNavIndex = 0),
+              painter: _NavCarIconPainter(
+                color: _selectedNavIndex == 0
+                    ? Colors.white
+                    : const Color(0xFF8C8F94),
               ),
-              _BottomNavItem(
-                isSelected: _selectedNavIndex == 1,
-                onTap: () => setState(() => _selectedNavIndex = 1),
-                painter: _NavMapIconPainter(
-                  color: _selectedNavIndex == 1
-                      ? Colors.white
-                      : const Color(0xFF8C8F94),
-                ),
+            ),
+            _BottomNavItem(
+              isSelected: _selectedNavIndex == 1,
+              onTap: () => setState(() => _selectedNavIndex = 1),
+              painter: _NavMapIconPainter(
+                color: _selectedNavIndex == 1
+                    ? Colors.white
+                    : const Color(0xFF8C8F94),
               ),
-              _BottomNavItem(
-                isSelected: _selectedNavIndex == 2,
-                onTap: () => setState(() => _selectedNavIndex = 2),
-                painter: _NavGlobeIconPainter(
-                  color: _selectedNavIndex == 2
-                      ? Colors.white
-                      : const Color(0xFF8C8F94),
-                ),
+            ),
+            _BottomNavItem(
+              isSelected: _selectedNavIndex == 2,
+              onTap: () => setState(() => _selectedNavIndex = 2),
+              painter: _NavGlobeIconPainter(
+                color: _selectedNavIndex == 2
+                    ? Colors.white
+                    : const Color(0xFF8C8F94),
               ),
-              _BottomNavItem(
-                isSelected: _selectedNavIndex == 3,
-                onTap: () => setState(() => _selectedNavIndex = 3),
-                painter: _NavProfileIconPainter(
-                  color: _selectedNavIndex == 3
-                      ? Colors.white
-                      : const Color(0xFF8C8F94),
-                ),
+            ),
+            _BottomNavItem(
+              isSelected: _selectedNavIndex == 3,
+              onTap: () => setState(() => _selectedNavIndex = 3),
+              painter: _NavProfileIconPainter(
+                color: _selectedNavIndex == 3
+                    ? Colors.white
+                    : const Color(0xFF8C8F94),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
@@ -1170,6 +1264,7 @@ class _UnitTapControlButton extends StatelessWidget {
     required this.child,
     required this.onTap,
     required this.tooltip,
+    this.height = 62,
     this.isActive = false,
     this.isDisabled = false,
   });
@@ -1177,6 +1272,7 @@ class _UnitTapControlButton extends StatelessWidget {
   final Widget child;
   final VoidCallback onTap;
   final String tooltip;
+  final double height;
   final bool isActive;
   final bool isDisabled;
 
@@ -1194,7 +1290,7 @@ class _UnitTapControlButton extends StatelessWidget {
             splashColor: Colors.white.withValues(alpha: 0.12),
             highlightColor: Colors.white.withValues(alpha: 0.06),
             child: SizedBox(
-              height: 62,
+              height: height,
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
@@ -1225,6 +1321,7 @@ class _UnitHoldControlButton extends StatelessWidget {
     required this.child,
     required this.onHoldChanged,
     required this.tooltip,
+    this.height = 62,
     this.isActive = false,
     this.isDisabled = false,
   });
@@ -1232,6 +1329,7 @@ class _UnitHoldControlButton extends StatelessWidget {
   final Widget child;
   final ValueChanged<bool> onHoldChanged;
   final String tooltip;
+  final double height;
   final bool isActive;
   final bool isDisabled;
 
@@ -1253,7 +1351,7 @@ class _UnitHoldControlButton extends StatelessWidget {
             if (!isDisabled) onHoldChanged(false);
           },
           child: SizedBox(
-            height: 62,
+            height: height,
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
@@ -1284,12 +1382,14 @@ class _FeatureTileCard extends StatelessWidget {
     required this.title,
     required this.subtitle,
     required this.onTap,
+    this.height = 124,
   });
 
   final Widget icon;
   final String title;
   final String subtitle;
   final VoidCallback onTap;
+  final double height;
 
   @override
   Widget build(BuildContext context) {
@@ -1300,7 +1400,7 @@ class _FeatureTileCard extends StatelessWidget {
         onTap: onTap,
         borderRadius: BorderRadius.circular(4),
         child: Container(
-          height: 124,
+          height: height,
           padding: const EdgeInsets.all(14),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1745,33 +1845,6 @@ class _NavProfileIconPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _NavProfileIconPainter old) => old.color != color;
-}
-
-class _DottedCirclePainter extends CustomPainter {
-  _DottedCirclePainter({required this.progress});
-  final double progress;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = Colors.greenAccent.withAlpha(153)
-      ..style = PaintingStyle.fill;
-    final double radius = size.width / 2;
-    const int dotsCount = 45;
-    final double currentArc = 2 * math.pi * progress;
-    for (int i = 0; i < dotsCount; i++) {
-      final double angle = (2 * math.pi / dotsCount) * i;
-      if (angle <= currentArc) {
-        final double x = radius + radius * math.cos(angle + math.pi / 2);
-        final double y = radius + radius * math.sin(angle + math.pi / 2);
-        canvas.drawCircle(Offset(x, y), 2.2, paint);
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _DottedCirclePainter old) =>
-      old.progress != progress;
 }
 
 class _ElectricSuvVectorPainter extends CustomPainter {

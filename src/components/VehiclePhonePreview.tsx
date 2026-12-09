@@ -199,38 +199,10 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
       {/* Crisp white device shell */}
       <div className="rounded-[44px] bg-[#F3F4F6] p-[10px] shadow-[0_28px_70px_-15px_rgba(0,0,0,0.75)] ring-1 ring-white/20">
         <div className="relative flex h-[760px] flex-col overflow-hidden rounded-[35px] bg-[#161719] text-white">
-          {/* Status bar + Top App Bar */}
-          <div className="relative z-20 border-b border-[#2B2D2F] bg-[#3A3C3E]">
-            <div className="flex items-center justify-between px-6 pt-3 pb-2 text-[12px] font-semibold tracking-tight text-white tabular-nums">
-              <div className="flex items-center gap-1">
-                <span>8:09</span>
-                <svg className="h-2.5 w-2.5 fill-white" viewBox="0 0 12 12" aria-hidden="true">
-                  <path d="M11 1L1 5.5l4.2 1.3L6.5 11 11 1z" />
-                </svg>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <svg className="h-3 w-4 fill-white" viewBox="0 0 16 12" aria-hidden="true">
-                  <rect x="1" y="8" width="2.2" height="3" rx="0.5" />
-                  <rect x="4.5" y="6" width="2.2" height="5" rx="0.5" />
-                  <rect x="8" y="3.5" width="2.2" height="7.5" rx="0.5" />
-                  <rect x="11.5" y="1" width="2.2" height="10" rx="0.5" opacity="0.35" />
-                </svg>
-                <svg className="h-3 w-3.5 fill-none stroke-white" viewBox="0 0 16 12" strokeWidth="1.6" aria-hidden="true">
-                  <path d="M1.5 4.2a9.5 9.5 0 0 1 13 0" strokeLinecap="round" />
-                  <path d="M4.2 7a5.8 5.8 0 0 1 7.6 0" strokeLinecap="round" />
-                  <circle cx="8" cy="10" r="1" className="fill-white stroke-none" />
-                </svg>
-                <div className="flex items-center gap-0.5">
-                  <div className="flex h-[10px] w-[19px] items-center rounded-[2.5px] border border-white/60 p-[1.5px]">
-                    <div className="h-full w-full rounded-[1px] bg-white" />
-                  </div>
-                  <div className="h-[4px] w-[1.5px] rounded-r-full bg-white/60" />
-                </div>
-              </div>
-            </div>
-
+          {/* Fullscreen Top App Bar (no system status bar) */}
+          <div className="relative z-20 border-b border-[#2B2D2F] bg-[#3A3C3E] pt-2">
             {/* App Header: Alarm Bell (top-left) | Vehicle Title | Connection Car Icon */}
-            <div className="flex h-[46px] items-center justify-between px-4">
+            <div className="flex h-[50px] items-center justify-between px-4">
               <button
                 type="button"
                 onClick={triggerAlarm}
@@ -285,12 +257,12 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
             </div>
           </div>
 
-          {/* Scrollable Body */}
-          <div className="flex-1 overflow-y-auto bg-[#161719]">
+          {/* Fullscreen Proportional Body */}
+          <div className="flex flex-1 flex-col overflow-y-auto bg-[#161719]">
             {activeNav === 0 ? (
-              <>
-                {/* Hero Gradient + ALL GOOD + Vehicle */}
-                <div className="relative h-[292px] overflow-hidden bg-gradient-to-b from-[#4F5153] via-[#353739] to-[#161719]">
+              <div className="flex flex-1 flex-col justify-between">
+                {/* Hero Gradient + ALL GOOD + Vehicle (expands proportionally) */}
+                <div className="relative min-h-[290px] flex-1 overflow-hidden bg-gradient-to-b from-[#4F5153] via-[#353739] to-[#161719]">
                   <button
                     type="button"
                     onClick={() =>
@@ -626,7 +598,7 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
                     </button>
                   </div>
                 </div>
-              </>
+              </div>
             ) : activeNav === 1 ? (
               <div className="flex h-full flex-col justify-between bg-[#1B1D20] p-4">
                 <div className="rounded-[4px] bg-[#252729] p-3.5 text-xs text-zinc-200">
@@ -690,9 +662,9 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
             </div>
           )}
 
-          {/* Bottom Navigation Bar */}
-          <div className="relative z-20 border-t border-[#232527] bg-[#161719] pt-1 pb-2">
-            <div className="grid h-[50px] grid-cols-4 items-center">
+          {/* Bottom Navigation Bar (flush to bottom edge without Android nav bar) */}
+          <div className="relative z-20 border-t border-[#232527] bg-[#161719]">
+            <div className="grid h-[58px] grid-cols-4 items-center">
               {[
                 {
                   label: 'Vehicle',
@@ -756,7 +728,6 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
                 );
               })}
             </div>
-            <div className="mx-auto mt-1 h-[4px] w-[112px] rounded-full bg-white/85" />
           </div>
         </div>
       </div>
