@@ -12,6 +12,7 @@ import { DartCodePanel } from './components/DartCodePanel';
 export default function App() {
   const [mobileTab, setMobileTab] = useState<'preview' | 'code'>('preview');
   const [highlightedControl, setHighlightedControl] = useState<UnitControlKey | null>(null);
+  const [lastMqttLog, setLastMqttLog] = useState<string | null>(null);
   const [headerCopied, setHeaderCopied] = useState(false);
 
   const handleCopyFromHeader = async () => {
@@ -24,8 +25,11 @@ export default function App() {
     }
   };
 
-  const handleSelectControl = (key: UnitControlKey) => {
+  const handleControlTriggered = (key: UnitControlKey, mqttLog?: string) => {
     setHighlightedControl(key);
+    if (mqttLog) {
+      setLastMqttLog(mqttLog);
+    }
     window.setTimeout(() => {
       setHighlightedControl((prev) => (prev === key ? null : prev));
     }, 1200);
@@ -37,7 +41,7 @@ export default function App() {
       <header className="border-b border-zinc-800/80 bg-[#0F1114]/95">
         <div className="mx-auto flex max-w-[1380px] items-center justify-between gap-8 px-6 py-4">
           <span className="whitespace-nowrap shrink-0 text-base font-bold tracking-tight text-white">
-            iX xDrive50 Flutter UI
+            Mefby SmartLock · MQTT UI
           </span>
 
           <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-zinc-400">
@@ -51,7 +55,7 @@ export default function App() {
               href="#dart-code"
               className="whitespace-nowrap shrink-0 transition-colors hover:text-white"
             >
-              Dart Source
+              Integrated Code &amp; APK
             </a>
           </nav>
 
@@ -75,7 +79,7 @@ export default function App() {
         </div>
       </header>
 
-      {/* Mobile Tab Switcher (visible below lg) */}
+      {/* Mobile Tab Switcher */}
       <div className="mx-auto max-w-[1380px] px-4 pt-4 lg:hidden">
         <div className="grid grid-cols-2 gap-1 rounded-lg bg-[#1A1C20] p-1">
           <button
@@ -98,39 +102,43 @@ export default function App() {
                 : 'text-zinc-400 hover:text-white'
             }`}
           >
-            Flutter / Dart Code
+            Dart &amp; Build APK
           </button>
         </div>
       </div>
 
       {/* Main 2-Column Studio Workspace */}
       <main className="mx-auto grid max-w-[1380px] grid-cols-1 items-start gap-8 px-4 py-6 sm:px-6 lg:grid-cols-[410px_minmax(0,1fr)] lg:py-8">
-        {/* Left: Exact Interactive Mobile Preview */}
         <section
           id="preview"
           className={`${mobileTab === 'preview' ? 'block' : 'hidden'} lg:block`}
         >
           <VehiclePhonePreview
             activeHighlight={highlightedControl}
-            onControlTriggered={handleSelectControl}
+            onControlTriggered={handleControlTriggered}
           />
         </section>
 
-        {/* Right: Dart / Flutter Code Explorer */}
         <section
           id="dart-code"
           className={`${mobileTab === 'code' ? 'block' : 'hidden'} lg:block min-w-0`}
         >
           <div className="mb-5">
             <h1 className="text-2xl font-bold tracking-tight text-white">
-              Flutter Vehicle Dashboard
+              Integrasi UI Baru + Logic MQTT Repo GitHub
             </h1>
             <p className="mt-1.5 text-sm text-zinc-400">
-              Implementasi lengkap Flutter/Dart sesuai layout, tema gelap, State of Charge, Vehicle Finder, dan Remote Cameras dengan pembaruan bar 5 tombol kontrol: Lock/Unlock, Seat, Starter, Fuel, dan On/Off.
+              Seluruh service MQTT, safety interlock, GPS map, dan animasi alarm dari repo{' '}
+              <span className="font-mono text-zinc-200">cwmefby-max/mqtt</span> tersambung penuh ke UI baru tanpa mengubah{' '}
+              <span className="font-mono text-zinc-200">mqtt_service.dart</span> maupun{' '}
+              <span className="font-mono text-zinc-200">pubspec.yaml</span>.
             </p>
           </div>
 
-          <DartCodePanel onSelectControlLine={handleSelectControl} />
+          <DartCodePanel
+            onSelectControlLine={(key) => handleControlTriggered(key)}
+            lastMqttLog={lastMqttLog}
+          />
         </section>
       </main>
     </div>

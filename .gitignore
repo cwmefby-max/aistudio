@@ -6,3 +6,13 @@ coverage/
 *.log
 .env*
 !.env.example
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+**/ios/Flutter/.last_build_id
+**/ios/Flutter/ephemeral/
+android/.gradle/
+android/local.properties
+android/app/debug/
+android/app/profile/
+android/app/release/
