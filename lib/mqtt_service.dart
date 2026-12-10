@@ -308,7 +308,6 @@ class MQTTService with ChangeNotifier {
       client.setProtocolV311();
       client.keepAlivePeriod = 20;
       client.connectTimeoutPeriod = 15000;
-      client.connectionTimeout = 10000;
       client.autoReconnect = true;
       client.resubscribeOnAutoReconnect = true;
 
