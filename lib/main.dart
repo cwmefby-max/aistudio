@@ -11,6 +11,7 @@ import 'package:latlong2/latlong.dart' as latlong;
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vibration/vibration.dart';
+import 'mqtt_setup_page.dart';
 import 'mqtt_service.dart';
 
 void main() {
@@ -174,13 +175,25 @@ class _MainNavigatorState extends State<MainNavigator>
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final mqttService = Provider.of<MQTTService>(context, listen: false);
-      if (!mqttService.isConnected) {
-        mqttService.connect();
-      }
+      unawaited(_prepareMqtt(mqttService));
       _initializeLocationStream();
     });
 
     _loadButtonStates();
+  }
+
+  Future<void> _prepareMqtt(MQTTService mqttService) async {
+    try {
+      await mqttService.loadConfiguration();
+      if (mqttService.hasSavedConfiguration) {
+        final connected = await mqttService.connect();
+        if (!connected && mounted) {
+          setState(() => _selectedNavIndex = 3);
+        }
+      }
+    } catch (error) {
+      debugPrint('MQTT configuration initialization failed: $error');
+    }
   }
 
   Future<void> _initializeLocationStream() async {
@@ -585,13 +598,14 @@ class _MainNavigatorState extends State<MainNavigator>
             ),
           ),
 
-          // Top-right processor board icon (quick MQTT reconnect / status check)
+          // Open broker setup when disconnected; show unit status when connected.
           IconButton(
-            tooltip: 'Status Koneksi & Sistem',
+            tooltip: mqttService.isConnected
+                ? 'Status Koneksi & Sistem'
+                : 'Pengaturan koneksi MQTT',
             onPressed: () {
               if (!mqttService.isConnected) {
-                mqttService.connect();
-                setState(() => _unitStatusText = 'RECONNECTING');
+                setState(() => _selectedNavIndex = 3);
               } else {
                 setState(() {
                   _unitStatusText =
@@ -1464,7 +1478,7 @@ class _MainNavigatorState extends State<MainNavigator>
             ),
             const SizedBox(height: 16),
             _telemetryRow('Broker', mqttService.brokerDisplay),
-            _telemetryRow('Protocol', 'MQTT over WSS / TLS'),
+            _telemetryRow('Protocol', mqttService.protocolDisplay),
             _telemetryRow('App Client ID', mqttService.activeClientId),
             _telemetryRow('ESP32 Client ID', MQTTService.esp32ClientId),
             _telemetryRow(
@@ -1522,51 +1536,15 @@ class _MainNavigatorState extends State<MainNavigator>
   }
 
   Widget _buildSettingsTab(BuildContext context, MQTTService mqttService) {
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Mefby SmartLock',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 20,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-            const SizedBox(height: 4),
-            const Text(
-              'Aerox 155 VVA · W 3601 QY',
-              style: TextStyle(color: Color(0xFF8C8F94), fontSize: 13),
-            ),
-            const SizedBox(height: 20),
-            SizedBox(
-              width: double.infinity,
-              height: 48,
-              child: ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.white,
-                  foregroundColor: const Color(0xFF161719),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                ),
-                onPressed: () {
-                  mqttService.disconnect();
-                  mqttService.connect();
-                  setState(() => _unitStatusText = 'RECONNECTING');
-                },
-                child: const Text(
-                  'Reconnect MQTT Broker',
-                  style: TextStyle(fontWeight: FontWeight.w700),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
+    return MqttSetupPage(
+      service: mqttService,
+      onConnected: () {
+        if (!mounted) return;
+        setState(() {
+          _selectedNavIndex = 0;
+          _unitStatusText = 'MQTT ONLINE';
+        });
+      },
     );
   }
 
