@@ -2,19 +2,40 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:mqtt_client/mqtt_client.dart';
 import 'package:mqtt_client/mqtt_server_client.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+enum MqttTransport { wss, ws, mqttTls, mqtt }
+
+class MqttConnectionConfig {
+  const MqttConnectionConfig({
+    this.host = MQTTService.defaultBrokerHost,
+    this.port = MQTTService.defaultWssPort,
+    this.transport = MqttTransport.wss,
+    this.path = '/mqtt',
+    this.username = '',
+    this.password = '',
+    this.clientId = '',
+  });
+
+  final String host;
+  final int port;
+  final MqttTransport transport;
+  final String path;
+  final String username;
+  final String password;
+  final String clientId;
+}
 
 class MQTTService with ChangeNotifier {
   static const String defaultBrokerHost =
       'sf1d606c.ala.asia-southeast1.emqxsl.com';
   static const int defaultWssPort = 8084;
-  static const String defaultWssUrl =
-      'wss://sf1d606c.ala.asia-southeast1.emqxsl.com/mqtt';
-  static const String defaultUsername = 'cwmefby@gmail.com';
-  static const String defaultPassword = 'Arema1987.';
   static const String esp32ClientId = 'ESP32_Smartlock_Mefby';
+  static const String _securePasswordKey = 'mqtt_password';
+  static const FlutterSecureStorage _secureStorage = FlutterSecureStorage();
 
   MqttServerClient? _client;
   MqttServerClient? _listeningClient;
@@ -24,6 +45,10 @@ class MQTTService with ChangeNotifier {
   bool _isConnected = false;
   bool _isDeviceOnline = false; // Status ESP32
   bool _hasSubscribedInitial = false;
+  bool _configurationLoaded = false;
+  bool _hasSavedConfiguration = false;
+  MqttConnectionConfig _configuration = const MqttConnectionConfig();
+  MqttConnectionConfig? _activeConfiguration;
 
   String _activeClientId = generateClientId();
   String _statusPower = "OFF";
@@ -37,9 +62,24 @@ class MQTTService with ChangeNotifier {
   double? _espDailyTripKm;
 
   bool get isConnected => _isConnected;
+  bool get isConnecting => _isConnecting;
   bool get isDeviceOnline => _isDeviceOnline;
   String get activeClientId => _activeClientId;
-  String get brokerDisplay => '$defaultBrokerHost:$defaultWssPort';
+  MqttConnectionConfig get _displayConfiguration =>
+      _isConnected && _activeConfiguration != null
+          ? _activeConfiguration!
+          : _configuration;
+  String get brokerDisplay =>
+      '${_displayConfiguration.host}:${_displayConfiguration.port}';
+  String get protocolDisplay => switch (_displayConfiguration.transport) {
+        MqttTransport.wss => 'MQTT over WSS',
+        MqttTransport.ws => 'MQTT over WS',
+        MqttTransport.mqttTls => 'MQTT over TLS',
+        MqttTransport.mqtt => 'MQTT TCP',
+      };
+  String? get lastConnectionError => _lastError;
+  bool get hasSavedConfiguration => _hasSavedConfiguration;
+  MqttConnectionConfig get configuration => _configuration;
   String get statusPower => _statusPower;
   String get statusAlarm => _statusAlarm;
   String get statusSeat => _statusSeat;
@@ -58,17 +98,27 @@ class MQTTService with ChangeNotifier {
     return 'flutter_mefby_${ts}_$rand';
   }
 
-  String _normalizeWssServer(String server) {
-    final trimmed = server.trim();
-    if (trimmed.isEmpty) return defaultWssUrl;
-    if (trimmed.startsWith('wss://') || trimmed.startsWith('ws://')) {
-      final uri = Uri.parse(trimmed);
-      if (uri.path.isEmpty || uri.path == '/') {
-        return uri.replace(path: '/mqtt').toString();
-      }
-      return trimmed;
-    }
-    return 'wss://$trimmed/mqtt';
+  Future<void> loadConfiguration() async {
+    if (_configurationLoaded) return;
+
+    final prefs = await SharedPreferences.getInstance();
+    final transportName = prefs.getString('mqtt_transport');
+    final transport = MqttTransport.values.firstWhere(
+      (value) => value.name == transportName,
+      orElse: () => MqttTransport.wss,
+    );
+    _configuration = MqttConnectionConfig(
+      host: prefs.getString('mqtt_host') ?? defaultBrokerHost,
+      port: prefs.getInt('mqtt_port') ?? defaultWssPort,
+      transport: transport,
+      path: prefs.getString('mqtt_path') ?? '/mqtt',
+      username: prefs.getString('mqtt_username') ?? '',
+      password: await _secureStorage.read(key: _securePasswordKey) ?? '',
+      clientId: prefs.getString('mqtt_client_id') ?? '',
+    );
+    _hasSavedConfiguration = prefs.getBool('mqtt_configured') ?? false;
+    _configurationLoaded = true;
+    notifyListeners();
   }
 
   void _detachClientCallbacks(MqttServerClient? client) {
@@ -168,20 +218,56 @@ class MQTTService with ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> connect([
-    String server = defaultWssUrl,
-    String? clientIdentifier,
-    int port = defaultWssPort,
-    String username = defaultUsername,
-    String password = defaultPassword,
-  ]) async {
-    if (_isConnecting) return;
+  Future<void> saveConfiguration(MqttConnectionConfig configuration) async {
+    await loadConfiguration();
+    final savedConfiguration = MqttConnectionConfig(
+      host: configuration.host.trim(),
+      port: configuration.port,
+      transport: configuration.transport,
+      path: configuration.path.trim(),
+      username: configuration.username.trim(),
+      password: configuration.password,
+      clientId: configuration.clientId.trim(),
+    );
+    if (savedConfiguration.password.isEmpty) {
+      await _secureStorage.delete(key: _securePasswordKey);
+    } else {
+      await _secureStorage.write(
+        key: _securePasswordKey,
+        value: savedConfiguration.password,
+      );
+    }
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('mqtt_host', savedConfiguration.host);
+    await prefs.setInt('mqtt_port', savedConfiguration.port);
+    await prefs.setString(
+      'mqtt_transport',
+      savedConfiguration.transport.name,
+    );
+    await prefs.setString('mqtt_path', savedConfiguration.path);
+    await prefs.setString('mqtt_username', savedConfiguration.username);
+    await prefs.setString('mqtt_client_id', savedConfiguration.clientId);
+    await prefs.setBool('mqtt_configured', true);
+    _configuration = savedConfiguration;
+    _hasSavedConfiguration = true;
+    notifyListeners();
+  }
+
+  Future<bool> connect({MqttConnectionConfig? configuration}) async {
+    if (_isConnecting) return false;
     _isConnecting = true;
     _lastError = null;
+    _isConnected = false;
+    notifyListeners();
 
+    var config = configuration ?? _configuration;
     try {
       await _loadLastStatus();
-
+      await loadConfiguration();
+      config = configuration ?? _configuration;
+      _validateConfiguration(config);
+      await saveConfiguration(config);
       await _updatesSubscription?.cancel();
       _updatesSubscription = null;
       _listeningClient = null;
@@ -192,21 +278,32 @@ class MQTTService with ChangeNotifier {
       previousClient?.disconnect();
       _client = null;
 
-      final String resolvedUrl = _normalizeWssServer(server);
-      final String resolvedClientId = (clientIdentifier == null ||
-              clientIdentifier.trim().isEmpty ||
-              clientIdentifier.trim() == esp32ClientId)
+      final resolvedClientId = (config.clientId.trim().isEmpty ||
+              config.clientId.trim() == esp32ClientId)
           ? generateClientId()
-          : clientIdentifier.trim();
+          : config.clientId.trim();
       _activeClientId = resolvedClientId;
 
+      final isWebSocket = config.transport == MqttTransport.wss ||
+          config.transport == MqttTransport.ws;
+      final scheme = config.transport == MqttTransport.wss ? 'wss' : 'ws';
+      final normalizedPath = config.path.startsWith('/')
+          ? config.path.trim()
+          : '/${config.path.trim()}';
+      final server = isWebSocket
+          ? '$scheme://${config.host.trim()}$normalizedPath'
+          : config.host.trim();
       final client = MqttServerClient.withPort(
-        resolvedUrl,
+        server,
         resolvedClientId,
-        port,
+        config.port,
       );
-      client.useWebSocket = true;
-      client.websocketProtocols = MqttClientConstants.protocolsSingleDefault;
+      client.useWebSocket = isWebSocket;
+      if (isWebSocket) {
+        client.websocketProtocols =
+            MqttClientConstants.protocolsSingleDefault;
+      }
+      client.secure = config.transport == MqttTransport.mqttTls;
       client.logging(on: false);
       client.setProtocolV311();
       client.keepAlivePeriod = 20;
@@ -226,39 +323,78 @@ class MQTTService with ChangeNotifier {
           .startClean()
           .withWillQos(MqttQos.atLeastOnce);
 
-      if (username.isNotEmpty) {
-        connMess.authenticateAs(username, password);
-      }
       client.connectionMessage = connMess;
 
       _client = client;
 
-      await client.connect();
+      if (config.username.trim().isEmpty && config.password.isEmpty) {
+        await client.connect();
+      } else {
+        await client.connect(config.username.trim(), config.password);
+      }
 
       final status = client.connectionStatus;
       if (status?.state != MqttConnectionState.connected) {
         _lastError =
-            'Connection failed: state=${status?.state}, returnCode=${status?.returnCode}';
+            'Connection failed: state=${status?.state}, '
+            'returnCode=${status?.returnCode}';
         debugPrint('[MQTTService] $_lastError');
         disconnect();
-        return;
+        return false;
       }
 
       _attachUpdatesListener(client);
       if (!_hasSubscribedInitial) {
         _subscribeAllTopics(client);
       }
-    } on NoConnectionException catch (e, st) {
+      return true;
+    } catch (error, stackTrace) {
+      final safeError = _sanitizeError(
+        '${error.runtimeType}: $error',
+        config.username,
+        config.password,
+      );
+      final safeStackTrace = _sanitizeError(
+        stackTrace.toString(),
+        config.username,
+        config.password,
+      );
       _lastError =
-          'NoConnectionException: $e (state=${_client?.connectionStatus?.state}, returnCode=${_client?.connectionStatus?.returnCode})';
-      debugPrint('[MQTTService] $_lastError\n$st');
+          'MQTT connect error ($safeError; '
+          'state=${_client?.connectionStatus?.state}, '
+          'returnCode=${_client?.connectionStatus?.returnCode})';
+      debugPrint('[MQTTService] $_lastError\n$safeStackTrace');
       _resetDisconnectedState();
-    } catch (e, st) {
-      _lastError = 'MQTT connect error (${e.runtimeType}): $e';
-      debugPrint('[MQTTService] $_lastError\n$st');
-      _resetDisconnectedState();
+      return false;
     } finally {
       _isConnecting = false;
+      notifyListeners();
+    }
+  }
+
+  void _validateConfiguration(MqttConnectionConfig config) {
+    final host = config.host.trim();
+    final parsedHost = Uri.tryParse('https://$host');
+    if (host.isEmpty ||
+        parsedHost == null ||
+        parsedHost.host.isEmpty ||
+        (parsedHost.path.isNotEmpty && parsedHost.path != '/') ||
+        parsedHost.userInfo.isNotEmpty ||
+        parsedHost.hasQuery ||
+        parsedHost.hasFragment ||
+        parsedHost.hasPort) {
+      throw const FormatException(
+        'Broker host must be a hostname or IP address without scheme or port',
+      );
+    }
+    if (config.port < 1 || config.port > 65535) {
+      throw const FormatException('Port must be between 1 and 65535');
+    }
+    if (config.transport == MqttTransport.wss ||
+        config.transport == MqttTransport.ws) {
+      if (config.path.trim().isEmpty) {
+        throw const FormatException('WebSocket path cannot be empty');
+      }
     }
   }
 
@@ -275,8 +411,19 @@ class MQTTService with ChangeNotifier {
     } catch (_) {}
     _client = null;
     _isConnected = false;
+    _activeConfiguration = null;
     _isDeviceOnline = false;
     notifyListeners();
+  }
+
+  String _sanitizeError(String message, String username, String password) {
+    var sanitized = message;
+    for (final secret in [username, password]) {
+      if (secret.isNotEmpty) {
+        sanitized = sanitized.replaceAll(secret, '[REDACTED]');
+      }
+    }
+    return sanitized;
   }
 
   Future<void> _loadLastStatus() async {
@@ -374,6 +521,7 @@ class MQTTService with ChangeNotifier {
   void onAutoReconnect() {
     _isConnected = false;
     _isDeviceOnline = false;
+    _heartbeatTimer?.cancel();
     notifyListeners();
   }
 
@@ -390,6 +538,7 @@ class MQTTService with ChangeNotifier {
   void onConnected() {
     _isConnected = true;
     _lastError = null;
+    _activeConfiguration = _configuration;
     _attachUpdatesListener(_client);
     if (!_hasSubscribedInitial) {
       _subscribeAllTopics(_client);
