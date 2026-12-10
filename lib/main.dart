@@ -320,23 +320,6 @@ class _MainNavigatorState extends State<MainNavigator>
     });
   }
 
-  void _showSnack(String message) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).clearSnackBars();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          message,
-          style: const TextStyle(color: Colors.white, fontSize: 12.5),
-        ),
-        backgroundColor: const Color(0xFF2D3033),
-        behavior: SnackBarBehavior.floating,
-        duration: const Duration(seconds: 2),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
-      ),
-    );
-  }
-
   void _applyImmersiveFullscreen() {
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
   }
@@ -567,11 +550,7 @@ class _MainNavigatorState extends State<MainNavigator>
             child: IconButton(
               tooltip: 'Trigger Alarm (iot/alarm)',
               onPressed: alarmDisabled
-                  ? () {
-                      if (isDeviceOffline) {
-                        _showSnack('ESP32 sedang offline');
-                      }
-                    }
+                  ? null
                   : () {
                       _vibrateInstan();
                       _triggerAlarmAnimation();
@@ -615,11 +594,12 @@ class _MainNavigatorState extends State<MainNavigator>
                   'test.mosquitto.org',
                   'flutter_gempara_client',
                 );
-                _showSnack('Menghubungkan ulang ke broker MQTT...');
+                setState(() => _unitStatusText = 'RECONNECTING');
               } else {
-                _showSnack(
-                  'MQTT: Terhubung | ESP32: ${mqttService.isDeviceOnline ? "ONLINE" : "OFFLINE"}',
-                );
+                setState(() {
+                  _unitStatusText =
+                      mqttService.isDeviceOnline ? 'MQTT ONLINE' : 'ESP32 OFFLINE';
+                });
               }
             },
             padding: EdgeInsets.zero,
@@ -678,22 +658,21 @@ class _MainNavigatorState extends State<MainNavigator>
     required double heroHeight,
     required double viewportWidth,
   }) {
-    final String line1 = isAlarmAnimating
-        ? 'ALARM'
+    final List<String> heroLines = isAlarmAnimating
+        ? const ['ALARM', 'ACTIVE']
         : isDeviceOffline
-            ? 'UNIT'
-            : isRelayOn
-                ? 'READY'
-                : 'ALL';
-    final String line2 = isAlarmAnimating
-        ? 'ACTIVE'
-        : isDeviceOffline
-            ? 'OFFLINE'
-            : isRelayOn
-                ? 'TO GO'
-                : 'GOOD';
+            ? const ['UNIT', 'OFFLINE']
+            : _showSeatImage
+                ? const ['STORE', 'YOUR', 'ITEMS']
+                : _showFuelImage
+                    ? const ['READY', 'TO', 'REFUEL']
+                    : isRelayOn
+                        ? const ['READY', 'TO GO']
+                        : isLocked
+                            ? const ['UNLOCK', 'YOUR', 'BIKE']
+                            : const ['ALL', 'GOOD'];
 
-    final double headlineSize = (heroHeight * 0.128).clamp(32.0, 38.0);
+    final double headlineSize = (heroHeight * 0.165).clamp(44.0, 56.0);
     final double bikeWidth = (viewportWidth * 0.98).clamp(300.0, 450.0);
     final double bikeHeight = (heroHeight * 0.78).clamp(196.0, 324.0);
     final double? distanceMeters = _computeDistanceMeters(mqttService);
@@ -722,48 +701,39 @@ class _MainNavigatorState extends State<MainNavigator>
       child: Stack(
         clipBehavior: Clip.hardEdge,
         children: [
-          // Giant stacked display headline top-left aligned level with telemetry HUD
+          // Giant stacked display headline behind vehicle render layer
           Positioned(
-            top: 18,
+            top: 16,
             left: 16,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  line1,
-                  style: GoogleFonts.plusJakartaSans(
-                    color: isAlarmOn ? const Color(0xFFFF7675) : Colors.white,
-                    fontSize: headlineSize,
-                    fontWeight: FontWeight.w800,
-                    height: 0.94,
-                    letterSpacing: -1.3,
-                  ),
-                ),
-                Text(
-                  line2,
-                  style: GoogleFonts.plusJakartaSans(
-                    color: isAlarmOn ? const Color(0xFFFF7675) : Colors.white,
-                    fontSize: headlineSize,
-                    fontWeight: FontWeight.w800,
-                    height: 0.94,
-                    letterSpacing: -1.3,
-                  ),
-                ),
-              ],
+            child: IgnorePointer(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final line in heroLines)
+                    Text(
+                      line,
+                      softWrap: false,
+                      style: GoogleFonts.plusJakartaSans(
+                        color: isAlarmOn
+                            ? const Color(0xFFFF7675)
+                            : Colors.white,
+                        fontSize: headlineSize,
+                        fontWeight: FontWeight.w800,
+                        height: 0.92,
+                        letterSpacing: -1.4,
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
 
-          // Top-right real-time Telemetry HUD matching reference layout:
-          // RANGE & DAILY side-by-side above top straight, tall NE hairpin, MQTT APP/BIKE below bottom straight
+          // Top-right real-time Telemetry HUD (pure display only, non-clickable, no popup)
           Positioned(
             top: 14,
             right: 10,
-            child: GestureDetector(
-              onTap: () {
-                _showSnack(
-                  'Range: $distanceLabel · Daily: $dailyTripLabel · APP: ${mqttService.isConnected ? "ON" : "OFF"} · BIKE: ${mqttService.isDeviceOnline ? "ONLINE" : "OFFLINE"}',
-                );
-              },
+            child: IgnorePointer(
               child: Builder(
                 builder: (context) {
                   // APP untuk MQTT App, BIKE untuk MQTT ESP32
@@ -968,9 +938,18 @@ class _MainNavigatorState extends State<MainNavigator>
                     ),
                   );
                 },
-                child: IndexedStack(
-                  index: _resolveVehicleImageIndex(),
-                  sizing: StackFit.expand,
+                child: AnimatedOpacity(
+                  opacity: (isLocked &&
+                          !isAlarmAnimating &&
+                          !isRelayOn &&
+                          !_showSeatImage &&
+                          !_showFuelImage)
+                      ? 0.45
+                      : 1.0,
+                  duration: const Duration(milliseconds: 220),
+                  child: IndexedStack(
+                    index: _resolveVehicleImageIndex(),
+                    sizing: StackFit.expand,
                   children: [
                     for (final path in const [
                       'assets/images/off.png',
@@ -995,6 +974,7 @@ class _MainNavigatorState extends State<MainNavigator>
                         },
                       ),
                   ],
+                  ),
                 ),
               ),
             ),
@@ -1574,7 +1554,7 @@ class _MainNavigatorState extends State<MainNavigator>
                     'test.mosquitto.org',
                     'flutter_gempara_client',
                   );
-                  _showSnack('Reconnect MQTT dimulai...');
+                  setState(() => _unitStatusText = 'RECONNECTING');
                 },
                 child: const Text(
                   'Reconnect MQTT Broker',

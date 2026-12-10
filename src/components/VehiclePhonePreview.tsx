@@ -23,12 +23,11 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
   const [showSeatImage, setShowSeatImage] = useState(false);
   const [showFuelImage, setShowFuelImage] = useState(false);
   const [isStarterSliding, setIsStarterSliding] = useState(false);
-  const [simulatedDistanceMeters, setSimulatedDistanceMeters] = useState<number>(8);
+  const simulatedDistanceMeters = 8;
   const [dailyTripKm, setDailyTripKm] = useState<number>(42.5);
   const [activeNav, setActiveNav] = useState<number>(0);
   const [vehicleLabelIndex, setVehicleLabelIndex] = useState(0);
   const [statusMessage, setStatusMessage] = useState('OFF');
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [imageFailed, setImageFailed] = useState(false);
 
   const alarmTimerRef = useRef<number | null>(null);
@@ -74,12 +73,8 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
   const fuelDisabled = isRelayOn || isDeviceOffline;
   const powerDisabled = isLocked || isDeviceOffline;
 
-  const triggerToast = (msg: string) => {
+  const updateStatus = (msg: string) => {
     setStatusMessage(msg);
-    setToastMessage(msg);
-    window.setTimeout(() => {
-      setToastMessage((prev) => (prev === msg ? null : prev));
-    }, 2200);
   };
 
   const triggerSeatPreview = () => {
@@ -104,12 +99,12 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
 
   const triggerAlarm = () => {
     if (alarmDisabled) {
-      if (isDeviceOffline) triggerToast('ESP32 OFFLINE');
+      if (isDeviceOffline) updateStatus('ESP32 OFFLINE');
       return;
     }
 
     onControlTriggered?.('alarm', 'ALARM');
-    triggerToast('ALARM');
+    updateStatus('ALARM');
     setIsAlarmAnimating(true);
 
     let step = 0;
@@ -130,19 +125,19 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
 
   const handleLockToggle = () => {
     if (lockDisabled) {
-      triggerToast(isDeviceOffline ? 'ESP32 OFFLINE' : 'MATIKAN UNIT (OFF)');
+      updateStatus(isDeviceOffline ? 'ESP32 OFFLINE' : 'MATIKAN UNIT (OFF)');
       return;
     }
     const nextLocked = !isLocked;
     setIsLocked(nextLocked);
     const label = nextLocked ? 'LOCKED' : 'UNLOCKED';
     onControlTriggered?.('lock', label);
-    triggerToast(label);
+    updateStatus(label);
   };
 
   const handlePowerToggle = () => {
     if (powerDisabled) {
-      triggerToast(isDeviceOffline ? 'ESP32 OFFLINE' : 'UNLOCK DULU');
+      updateStatus(isDeviceOffline ? 'ESP32 OFFLINE' : 'UNLOCK DULU');
       return;
     }
     const nextRelay = !isRelayOn;
@@ -158,7 +153,7 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
     setIsRelayOn(nextRelay);
     const label = nextRelay ? 'ON' : 'OFF';
     onControlTriggered?.('power', label);
-    triggerToast(label);
+    updateStatus(label);
   };
 
   const triggerStarterSlide = () => {
@@ -173,32 +168,32 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
   const handleHoldStart = (key: 'seat' | 'starter' | 'fuel') => {
     if (key === 'seat') {
       if (seatDisabled) {
-        triggerToast(isDeviceOffline ? 'ESP32 OFFLINE' : 'MATIKAN UNIT (OFF)');
+        updateStatus(isDeviceOffline ? 'ESP32 OFFLINE' : 'MATIKAN UNIT (OFF)');
         return;
       }
       setIsSeatActive(true);
       triggerSeatPreview();
       onControlTriggered?.('seat', 'SEAT');
-      triggerToast('SEAT');
+      updateStatus('SEAT');
     } else if (key === 'starter') {
       if (starterDisabled) {
-        triggerToast(isDeviceOffline ? 'ESP32 OFFLINE' : 'NYALAKAN UNIT (ON)');
+        updateStatus(isDeviceOffline ? 'ESP32 OFFLINE' : 'NYALAKAN UNIT (ON)');
         return;
       }
       setIsStarterActive(true);
       triggerStarterSlide();
       setDailyTripKm((prev) => Number((prev + 0.1).toFixed(1)));
       onControlTriggered?.('starter', 'STARTER');
-      triggerToast('STARTER');
+      updateStatus('STARTER');
     } else if (key === 'fuel') {
       if (fuelDisabled) {
-        triggerToast(isDeviceOffline ? 'ESP32 OFFLINE' : 'MATIKAN UNIT (OFF)');
+        updateStatus(isDeviceOffline ? 'ESP32 OFFLINE' : 'MATIKAN UNIT (OFF)');
         return;
       }
       setIsFuelActive(true);
       triggerFuelPreview();
       onControlTriggered?.('fuel', 'FUEL');
-      triggerToast('FUEL');
+      updateStatus('FUEL');
     }
   };
 
@@ -256,26 +251,26 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
       ? { cx: 154, cy: 67 }
       : { cx: 164, cy: 13 };
 
-  const cyclePreviewDistance = () => {
-    setSimulatedDistanceMeters((prev) =>
-      prev <= 500 ? 750 : prev < 1000 ? 1400 : 8
-    );
-  };
+  const heroLines: string[] = isAlarmAnimating
+    ? ['ALARM', 'ACTIVE']
+    : isDeviceOffline
+    ? ['UNIT', 'OFFLINE']
+    : showSeatImage
+    ? ['STORE', 'YOUR', 'ITEMS']
+    : showFuelImage
+    ? ['READY', 'TO', 'REFUEL']
+    : isRelayOn
+    ? ['READY', 'TO GO']
+    : isLocked
+    ? ['UNLOCK', 'YOUR', 'BIKE']
+    : ['ALL', 'GOOD'];
 
-  const heroLine1 = isAlarmAnimating
-    ? 'ALARM'
-    : isDeviceOffline
-    ? 'UNIT'
-    : isRelayOn
-    ? 'READY'
-    : 'ALL';
-  const heroLine2 = isAlarmAnimating
-    ? 'ACTIVE'
-    : isDeviceOffline
-    ? 'OFFLINE'
-    : isRelayOn
-    ? 'TO GO'
-    : 'GOOD';
+  const isDimmedLockedBike =
+    isLocked &&
+    !isAlarmAnimating &&
+    !isRelayOn &&
+    !showSeatImage &&
+    !showFuelImage;
 
   return (
     <div className="mx-auto flex w-full max-w-[378px] flex-col gap-3 select-none">
@@ -288,7 +283,7 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
             onClick={() => {
               const next = !isAppConnected;
               setIsAppConnected(next);
-              triggerToast(next ? 'APP MQTT: ON' : 'APP MQTT: OFF');
+              updateStatus(next ? 'APP MQTT ON' : 'APP MQTT OFF');
             }}
             className={`min-h-[30px] rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
               isAppConnected
@@ -361,8 +356,12 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
               <button
                 type="button"
                 onClick={() =>
-                  triggerToast(
-                    `MQTT: ${isAppConnected ? 'Connected' : 'Disconnected'} · ESP32: ${isDeviceOnline ? 'ONLINE' : 'OFFLINE'}`
+                  updateStatus(
+                    isAppConnected
+                      ? isDeviceOnline
+                        ? 'MQTT ONLINE'
+                        : 'ESP32 OFFLINE'
+                      : 'MQTT OFFLINE'
                   )
                 }
                 aria-label="MQTT connection status"
@@ -404,202 +403,200 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
               <div className="flex flex-1 flex-col justify-between">
                 {/* Hero Gradient + ALL GOOD + Vehicle (expands proportionally) */}
                 <div className="relative min-h-[290px] flex-1 overflow-hidden bg-gradient-to-b from-[#4F5153] via-[#353739] to-[#161719]">
-                  <div className="flex items-start justify-between px-3.5 pt-3.5">
-                    {/* Hero headline top-left aligned level with telemetry & circuit HUD */}
-                    <div className="pointer-events-none relative z-10 pt-1.5">
-                      <div
-                        className={`text-[36px] font-extrabold leading-[0.94] tracking-[-0.03em] ${
-                          isAlarmOn ? 'text-[#FF7675]' : 'text-white'
-                        }`}
-                      >
-                        {heroLine1}
-                        <br />
-                        {heroLine2}
+                  {/* Giant stacked display headline behind motorcycle layer */}
+                  <div className="pointer-events-none absolute top-3.5 left-4 z-[5]">
+                    <div
+                      className={`whitespace-nowrap text-[48px] font-extrabold leading-[0.92] tracking-[-0.03em] ${
+                        isAlarmOn ? 'text-[#FF7675]' : 'text-white'
+                      }`}
+                    >
+                      {heroLines.map((line, index) => (
+                        <React.Fragment key={`${line}-${index}`}>
+                          {index > 0 && <br />}
+                          {line}
+                        </React.Fragment>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Top-right Real-time Telemetry HUD (pure display only, non-clickable, no popup) */}
+                  <div
+                    aria-label={`Range ke ESP32 ${formattedDistance}`}
+                    className="pointer-events-none absolute top-3.5 right-2.5 z-20 h-[88px] w-[170px] select-none"
+                  >
+                    {/* Sleek horizontal circuit SVG with tall NE hairpin & strictly 2 pulsing dots */}
+                    <svg
+                      viewBox="0 0 176 88"
+                      className="absolute inset-0 h-full w-full overflow-visible"
+                    >
+                      {/* Outer range glow stroke */}
+                      <path
+                        d="M40 41 L120 41 C132 41 138 33 146 22 C152 13 158 10 164 13 C169 16 168 25 162 35 C158 42 158 46 163 52 C169 58 166 67 154 67 L64 67 C54 67 49 74 38 74 C31 74 24 75 17 79 C9 82 6 76 12 68 L26 49 C31 43 34 41 40 41 Z"
+                        fill="none"
+                        stroke={rangeOutlineColor}
+                        strokeOpacity="0.28"
+                        strokeWidth="7.4"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                      {/* Dark outer casing border matching reference track look */}
+                      <path
+                        d="M40 41 L120 41 C132 41 138 33 146 22 C152 13 158 10 164 13 C169 16 168 25 162 35 C158 42 158 46 163 52 C169 58 166 67 154 67 L64 67 C54 67 49 74 38 74 C31 74 24 75 17 79 C9 82 6 76 12 68 L26 49 C31 43 34 41 40 41 Z"
+                        fill="none"
+                        stroke="#101214"
+                        strokeWidth="5.4"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                      {/* Crisp silver-white track surface ribbon */}
+                      <path
+                        d="M40 41 L120 41 C132 41 138 33 146 22 C152 13 158 10 164 13 C169 16 168 25 162 35 C158 42 158 46 163 52 C169 58 166 67 154 67 L64 67 C54 67 49 74 38 74 C31 74 24 75 17 79 C9 82 6 76 12 68 L26 49 C31 43 34 41 40 41 Z"
+                        fill="none"
+                        stroke="#DDE1E6"
+                        strokeWidth="3.1"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+
+                      {/* Dot 1: APP pulsing dot on top straight */}
+                      <circle
+                        cx="64"
+                        cy="41"
+                        r="3.8"
+                        fill={appSignalHealthy ? rangeOutlineColor : '#FF7675'}
+                        className="animate-hud-pulse"
+                      />
+                      <circle cx="64" cy="41" r="3.8" fill="#161719" />
+                      <circle
+                        cx="64"
+                        cy="41"
+                        r="2.7"
+                        fill={appSignalHealthy ? rangeOutlineColor : '#FF7675'}
+                      />
+
+                      {/* Dot 2: BIKE pulsing dot along lower straight / NE hairpin */}
+                      <circle
+                        cx={bikeDotCoords.cx}
+                        cy={bikeDotCoords.cy}
+                        r="3.8"
+                        fill={bikeSignalHealthy ? rangeOutlineColor : '#FF7675'}
+                        className="animate-hud-pulse-delay"
+                      />
+                      <circle cx={bikeDotCoords.cx} cy={bikeDotCoords.cy} r="3.8" fill="#161719" />
+                      <circle
+                        cx={bikeDotCoords.cx}
+                        cy={bikeDotCoords.cy}
+                        r="2.7"
+                        fill={bikeSignalHealthy ? rangeOutlineColor : '#FF7675'}
+                      />
+                    </svg>
+
+                    {/* Top-left side-by-side telemetry: RANGE & DAILY shifted down slightly */}
+                    <div className="absolute top-[6px] left-[9px] flex items-start gap-3 leading-none">
+                      <div className="flex flex-col">
+                        <span
+                          className={`text-[8px] font-semibold tracking-[0.035em] ${
+                            simulatedDistanceMeters >= 1000
+                              ? 'text-[#FF7675]'
+                              : 'text-[#B4B8BE]'
+                          }`}
+                        >
+                          RANGE:
+                        </span>
+                        <span
+                          className={`mt-[1px] text-[13.5px] font-extrabold tabular-nums ${rangeTextColorClass}`}
+                        >
+                          {formattedDistance}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-col">
+                        <span className="text-[8px] font-semibold tracking-[0.035em] text-[#B4B8BE]">
+                          DAILY:
+                        </span>
+                        <span className="mt-[1px] text-[13.5px] font-extrabold tabular-nums text-white">
+                          {dailyTripKm.toFixed(1)} km
+                        </span>
                       </div>
                     </div>
 
-                    {/* Top-right Real-time Telemetry HUD matching reference layout */}
-                    <button
-                      type="button"
-                      onClick={cyclePreviewDistance}
-                      title="Klik untuk uji jarak: 8m / 750m / 1.4km"
-                      aria-label={`Range ke ESP32 ${formattedDistance}`}
-                      className="relative z-20 -mr-1 h-[88px] w-[170px] shrink-0 text-left focus-visible:outline-none"
-                    >
-                      {/* Sleek horizontal circuit SVG with tall NE hairpin & strictly 2 pulsing dots */}
-                      <svg
-                        viewBox="0 0 176 88"
-                        className="absolute inset-0 h-full w-full overflow-visible"
-                      >
-                        {/* Outer range glow stroke */}
-                        <path
-                          d="M40 41 L120 41 C132 41 138 33 146 22 C152 13 158 10 164 13 C169 16 168 25 162 35 C158 42 158 46 163 52 C169 58 166 67 154 67 L64 67 C54 67 49 74 38 74 C31 74 24 75 17 79 C9 82 6 76 12 68 L26 49 C31 43 34 41 40 41 Z"
-                          fill="none"
-                          stroke={rangeOutlineColor}
-                          strokeOpacity="0.28"
-                          strokeWidth="7.4"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                        {/* Dark outer casing border matching reference track look */}
-                        <path
-                          d="M40 41 L120 41 C132 41 138 33 146 22 C152 13 158 10 164 13 C169 16 168 25 162 35 C158 42 158 46 163 52 C169 58 166 67 154 67 L64 67 C54 67 49 74 38 74 C31 74 24 75 17 79 C9 82 6 76 12 68 L26 49 C31 43 34 41 40 41 Z"
-                          fill="none"
-                          stroke="#101214"
-                          strokeWidth="5.4"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                        {/* Crisp silver-white track surface ribbon */}
-                        <path
-                          d="M40 41 L120 41 C132 41 138 33 146 22 C152 13 158 10 164 13 C169 16 168 25 162 35 C158 42 158 46 163 52 C169 58 166 67 154 67 L64 67 C54 67 49 74 38 74 C31 74 24 75 17 79 C9 82 6 76 12 68 L26 49 C31 43 34 41 40 41 Z"
-                          fill="none"
-                          stroke="#DDE1E6"
-                          strokeWidth="3.1"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-
-                        {/* Dot 1: APP pulsing dot on top straight */}
-                        <circle
-                          cx="64"
-                          cy="41"
-                          r="3.8"
-                          fill={appSignalHealthy ? rangeOutlineColor : '#FF7675'}
-                          className="animate-hud-pulse"
-                        />
-                        <circle cx="64" cy="41" r="3.8" fill="#161719" />
-                        <circle
-                          cx="64"
-                          cy="41"
-                          r="2.7"
-                          fill={appSignalHealthy ? rangeOutlineColor : '#FF7675'}
-                        />
-
-                        {/* Dot 2: BIKE pulsing dot along lower straight / NE hairpin */}
-                        <circle
-                          cx={bikeDotCoords.cx}
-                          cy={bikeDotCoords.cy}
-                          r="3.8"
-                          fill={bikeSignalHealthy ? rangeOutlineColor : '#FF7675'}
-                          className="animate-hud-pulse-delay"
-                        />
-                        <circle cx={bikeDotCoords.cx} cy={bikeDotCoords.cy} r="3.8" fill="#161719" />
-                        <circle
-                          cx={bikeDotCoords.cx}
-                          cy={bikeDotCoords.cy}
-                          r="2.7"
-                          fill={bikeSignalHealthy ? rangeOutlineColor : '#FF7675'}
-                        />
-                      </svg>
-
-                      {/* Top-left side-by-side telemetry: RANGE & DAILY shifted down slightly */}
-                      <div className="absolute top-[6px] left-[9px] flex items-start gap-3 leading-none">
-                        <div className="flex flex-col">
-                          <span
-                            className={`text-[8px] font-semibold tracking-[0.035em] ${
-                              simulatedDistanceMeters >= 1000
-                                ? 'text-[#FF7675]'
-                                : 'text-[#B4B8BE]'
-                            }`}
-                          >
-                            RANGE:
-                          </span>
-                          <span
-                            className={`mt-[1px] text-[13.5px] font-extrabold tabular-nums ${rangeTextColorClass}`}
-                          >
-                            {formattedDistance}
-                          </span>
-                        </div>
-
-                        <div className="flex flex-col">
-                          <span className="text-[8px] font-semibold tracking-[0.035em] text-[#B4B8BE]">
-                            DAILY:
-                          </span>
-                          <span className="mt-[1px] text-[13.5px] font-extrabold tabular-nums text-white">
-                            {dailyTripKm.toFixed(1)} km
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Bottom-right inline MQTT link row shifted left away from screen edge */}
-                      <div className="absolute right-[14px] bottom-0 flex items-center gap-1 leading-none">
-                        <span className="text-[8px] font-semibold tracking-[0.03em] text-[#B4B8BE]">
-                          MQTT
+                    {/* Bottom-right inline MQTT link row shifted left away from screen edge */}
+                    <div className="absolute right-[14px] bottom-0 flex items-center gap-1 leading-none">
+                      <span className="text-[8px] font-semibold tracking-[0.03em] text-[#B4B8BE]">
+                        MQTT
+                      </span>
+                      <span className="ml-0.5 inline-flex items-center gap-0.5">
+                        <svg className="h-[9px] w-[11px]" viewBox="0 0 11 9">
+                          <rect
+                            x="0"
+                            y="5.5"
+                            width="2.4"
+                            height="3.5"
+                            rx="0.6"
+                            fill={appSignalHealthy ? '#60A5FA' : '#FF7675'}
+                          />
+                          <rect
+                            x="3.8"
+                            y="3"
+                            width="2.4"
+                            height="6"
+                            rx="0.6"
+                            fill={appSignalHealthy ? '#60A5FA' : '#4B5563'}
+                          />
+                          <rect
+                            x="7.6"
+                            y="0"
+                            width="2.4"
+                            height="9"
+                            rx="0.6"
+                            fill={appSignalHealthy ? '#60A5FA' : '#4B5563'}
+                          />
+                        </svg>
+                        <span
+                          className={`text-[8.5px] font-bold ${
+                            appSignalHealthy ? 'text-white' : 'text-[#FF7675]'
+                          }`}
+                        >
+                          APP
                         </span>
-                        <span className="ml-0.5 inline-flex items-center gap-0.5">
-                          <svg className="h-[9px] w-[11px]" viewBox="0 0 11 9">
-                            <rect
-                              x="0"
-                              y="5.5"
-                              width="2.4"
-                              height="3.5"
-                              rx="0.6"
-                              fill={appSignalHealthy ? '#60A5FA' : '#FF7675'}
-                            />
-                            <rect
-                              x="3.8"
-                              y="3"
-                              width="2.4"
-                              height="6"
-                              rx="0.6"
-                              fill={appSignalHealthy ? '#60A5FA' : '#4B5563'}
-                            />
-                            <rect
-                              x="7.6"
-                              y="0"
-                              width="2.4"
-                              height="9"
-                              rx="0.6"
-                              fill={appSignalHealthy ? '#60A5FA' : '#4B5563'}
-                            />
-                          </svg>
-                          <span
-                            className={`text-[8.5px] font-bold ${
-                              appSignalHealthy ? 'text-white' : 'text-[#FF7675]'
-                            }`}
-                          >
-                            APP
-                          </span>
+                      </span>
+                      <span className="text-[8.5px] font-semibold text-[#8C8F94]">/</span>
+                      <span className="inline-flex items-center gap-0.5">
+                        <svg className="h-[9px] w-[11px]" viewBox="0 0 11 9">
+                          <rect
+                            x="0"
+                            y="5.5"
+                            width="2.4"
+                            height="3.5"
+                            rx="0.6"
+                            fill={bikeSignalHealthy ? '#60A5FA' : '#FF7675'}
+                          />
+                          <rect
+                            x="3.8"
+                            y="3"
+                            width="2.4"
+                            height="6"
+                            rx="0.6"
+                            fill={bikeSignalHealthy ? '#60A5FA' : '#4B5563'}
+                          />
+                          <rect
+                            x="7.6"
+                            y="0"
+                            width="2.4"
+                            height="9"
+                            rx="0.6"
+                            fill={bikeSignalHealthy ? '#60A5FA' : '#4B5563'}
+                          />
+                        </svg>
+                        <span
+                          className={`text-[8.5px] font-bold ${
+                            bikeSignalHealthy ? 'text-white' : 'text-[#FF7675]'
+                          }`}
+                        >
+                          BIKE
                         </span>
-                        <span className="text-[8.5px] font-semibold text-[#8C8F94]">/</span>
-                        <span className="inline-flex items-center gap-0.5">
-                          <svg className="h-[9px] w-[11px]" viewBox="0 0 11 9">
-                            <rect
-                              x="0"
-                              y="5.5"
-                              width="2.4"
-                              height="3.5"
-                              rx="0.6"
-                              fill={bikeSignalHealthy ? '#60A5FA' : '#FF7675'}
-                            />
-                            <rect
-                              x="3.8"
-                              y="3"
-                              width="2.4"
-                              height="6"
-                              rx="0.6"
-                              fill={bikeSignalHealthy ? '#60A5FA' : '#4B5563'}
-                            />
-                            <rect
-                              x="7.6"
-                              y="0"
-                              width="2.4"
-                              height="9"
-                              rx="0.6"
-                              fill={bikeSignalHealthy ? '#60A5FA' : '#4B5563'}
-                            />
-                          </svg>
-                          <span
-                            className={`text-[8.5px] font-bold ${
-                              bikeSignalHealthy ? 'text-white' : 'text-[#FF7675]'
-                            }`}
-                          >
-                            BIKE
-                          </span>
-                        </span>
-                      </div>
-                    </button>
+                      </span>
+                    </div>
                   </div>
 
                   <div
@@ -607,28 +604,34 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
                       isStarterSliding ? 'animate-starter-ride' : ''
                     }`}
                   >
-                    {!imageFailed ? (
-                      vehicleAssets.map((asset) => (
-                        <img
-                          key={asset.key}
-                          src={asset.src}
-                          alt={asset.alt}
-                          loading="eager"
-                          decoding="sync"
-                          referrerPolicy="no-referrer"
-                          onError={() => setImageFailed(true)}
-                          className={`absolute inset-0 h-full w-full object-contain object-bottom ${
-                            activeVehicleKey === asset.key ? 'opacity-100' : 'opacity-0'
-                          }`}
-                        />
-                      ))
-                    ) : (
-                      <div className="flex h-full w-full items-center justify-center rounded-lg bg-gradient-to-br from-[#2A2C2E] to-[#1A1C1E]">
-                        <span className="text-xs font-medium text-zinc-400">
-                          Aerox 155 VVA
-                        </span>
-                      </div>
-                    )}
+                    <div
+                      className={`relative h-full w-full transition-opacity duration-200 ${
+                        isDimmedLockedBike ? 'opacity-45' : 'opacity-100'
+                      }`}
+                    >
+                      {!imageFailed ? (
+                        vehicleAssets.map((asset) => (
+                          <img
+                            key={asset.key}
+                            src={asset.src}
+                            alt={asset.alt}
+                            loading="eager"
+                            decoding="sync"
+                            referrerPolicy="no-referrer"
+                            onError={() => setImageFailed(true)}
+                            className={`absolute inset-0 h-full w-full object-contain object-bottom ${
+                              activeVehicleKey === asset.key ? 'opacity-100' : 'opacity-0'
+                            }`}
+                          />
+                        ))
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center rounded-lg bg-gradient-to-br from-[#2A2C2E] to-[#1A1C1E]">
+                          <span className="text-xs font-medium text-zinc-400">
+                            Aerox 155 VVA
+                          </span>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
 
@@ -970,12 +973,6 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
               </div>
             )}
           </div>
-
-          {toastMessage && (
-            <div className="pointer-events-none absolute inset-x-4 bottom-[74px] z-30 rounded-[4px] bg-[#2F3235] px-3.5 py-2.5 font-mono text-[11.5px] text-white shadow-lg ring-1 ring-white/10">
-              {toastMessage}
-            </div>
-          )}
 
           {/* Bottom Navigation Bar (flush to bottom edge without Android nav bar) */}
           <div className="relative z-20 border-t border-[#232527] bg-[#161719]">
