@@ -197,7 +197,7 @@ export const DartCodePanel: React.FC<DartCodePanelProps> = ({
           <li>
             3. Setelah push selesai, buka tab <span className="font-semibold text-white">Actions</span> di{' '}
             <span className="font-mono text-white">cwmefby-max/aistudio</span> untuk langsung mengunduh file{' '}
-            <span className="font-mono text-emerald-400">app-release-apk</span>.
+            <span className="font-mono text-[#60A5FA]">app-release-apk</span>.
           </li>
         </ol>
       </section>
@@ -238,7 +238,7 @@ export const DartCodePanel: React.FC<DartCodePanelProps> = ({
             >
               {copied ? (
                 <>
-                  <Check className="h-3.5 w-3.5 text-emerald-600" />
+                  <Check className="h-3.5 w-3.5 text-[#60A5FA]" />
                   Tersalin
                 </>
               ) : (

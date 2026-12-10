@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geocoding/geocoding.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:latlong2/latlong.dart' as latlong;
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -42,6 +43,7 @@ class GemparaApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final baseDark = ThemeData.dark();
     return MaterialApp(
       title: 'Mefby SmartLock',
       debugShowCheckedModeBanner: false,
@@ -49,6 +51,10 @@ class GemparaApp extends StatelessWidget {
         brightness: Brightness.dark,
         scaffoldBackgroundColor: const Color(0xFF161719),
         useMaterial3: true,
+        fontFamily: GoogleFonts.plusJakartaSans().fontFamily,
+        textTheme: GoogleFonts.plusJakartaSansTextTheme(baseDark.textTheme),
+        primaryTextTheme:
+            GoogleFonts.plusJakartaSansTextTheme(baseDark.primaryTextTheme),
         colorScheme: const ColorScheme.dark(
           surface: Color(0xFF252729),
           primary: Colors.white,
@@ -68,7 +74,7 @@ class MainNavigator extends StatefulWidget {
 }
 
 class _MainNavigatorState extends State<MainNavigator>
-    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
+    with WidgetsBindingObserver, TickerProviderStateMixin {
   // Core hardware & UI states preserved from GitHub repo
   bool isLocked = true;
   bool isRelayOn = false;
@@ -108,12 +114,24 @@ class _MainNavigatorState extends State<MainNavigator>
   late final Animation<double> _starterSlideFactor;
   late final Animation<double> _starterOpacityFactor;
 
+  // Real-time pulse animation for App & Bike dots on circuit track
+  late final AnimationController _hudPulseController;
+
+  // Real-time daily trip tracking (km), persisted per calendar day
+  double _localDailyTripKm = 0.0;
+  latlong.LatLng? _lastTripSamplePosition;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _applyImmersiveFullscreen();
     _mapController = MapController();
+
+    _hudPulseController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1400),
+    )..repeat();
 
     _starterSlideController = AnimationController(
       vsync: this,
@@ -189,9 +207,30 @@ class _MainNavigatorState extends State<MainNavigator>
       if (!mounted) return;
       final newPosition = latlong.LatLng(position.latitude, position.longitude);
 
+      double deltaKm = 0.0;
+      if (isRelayOn && _lastTripSamplePosition != null) {
+        final double stepMeters = Geolocator.distanceBetween(
+          _lastTripSamplePosition!.latitude,
+          _lastTripSamplePosition!.longitude,
+          newPosition.latitude,
+          newPosition.longitude,
+        );
+        if (stepMeters >= 5.0 && stepMeters <= 500.0) {
+          deltaKm = stepMeters / 1000.0;
+        }
+      }
+      _lastTripSamplePosition = newPosition;
+
       setState(() {
         _currentPosition = newPosition;
+        if (deltaKm > 0) {
+          _localDailyTripKm += deltaKm;
+        }
       });
+
+      if (deltaKm > 0) {
+        _saveDailyTripKm(_localDailyTripKm);
+      }
 
       if (_isMapFollowing && _selectedNavIndex == 1) {
         _mapController.move(newPosition, 17.0);
@@ -223,12 +262,23 @@ class _MainNavigatorState extends State<MainNavigator>
     });
   }
 
+  String _todayTripPrefKey() {
+    final now = DateTime.now();
+    return 'dailyTripKm_${now.year}_${now.month}_${now.day}';
+  }
+
+  Future<void> _saveDailyTripKm(double km) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(_todayTripPrefKey(), km);
+  }
+
   Future<void> _loadButtonStates() async {
     final prefs = await SharedPreferences.getInstance();
     if (!mounted) return;
     setState(() {
       isRelayOn = prefs.getBool('isRelayOn') ?? false;
       isLocked = prefs.getBool('isLocked') ?? true;
+      _localDailyTripKm = prefs.getDouble(_todayTripPrefKey()) ?? 0.0;
     });
   }
 
@@ -369,6 +419,7 @@ class _MainNavigatorState extends State<MainNavigator>
     _seatImageTimer?.cancel();
     _fuelImageTimer?.cancel();
     _starterSlideController.dispose();
+    _hudPulseController.dispose();
     _positionStream?.cancel();
     _mapController.dispose();
     super.dispose();
@@ -555,9 +606,9 @@ class _MainNavigatorState extends State<MainNavigator>
             ),
           ),
 
-          // Top-right vehicle icon (quick MQTT reconnect / status check)
+          // Top-right processor board icon (quick MQTT reconnect / status check)
           IconButton(
-            tooltip: 'Status Koneksi & Garage',
+            tooltip: 'Status Koneksi & Sistem',
             onPressed: () {
               if (!mqttService.isConnected) {
                 mqttService.connect(
@@ -574,8 +625,8 @@ class _MainNavigatorState extends State<MainNavigator>
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
             icon: CustomPaint(
-              size: const Size(26, 20),
-              painter: _CarOutlineIconPainter(
+              size: const Size(22, 22),
+              painter: _ProcessorChipIconPainter(
                 color: mqttService.isDeviceOnline
                     ? Colors.white
                     : const Color(0xFFFF7675),
@@ -585,6 +636,40 @@ class _MainNavigatorState extends State<MainNavigator>
         ],
       ),
     );
+  }
+
+  double? _computeDistanceMeters(MQTTService mqttService) {
+    if (_currentPosition == null ||
+        mqttService.espLatitude == null ||
+        mqttService.espLongitude == null) {
+      return null;
+    }
+    return Geolocator.distanceBetween(
+      _currentPosition!.latitude,
+      _currentPosition!.longitude,
+      mqttService.espLatitude!,
+      mqttService.espLongitude!,
+    );
+  }
+
+  String _formatDistanceLabel(double? meters) {
+    if (meters == null) return '-- m';
+    if (meters < 1000) return '${meters.round()} m';
+    return '${(meters / 1000).toStringAsFixed(1)} km';
+  }
+
+  Color _resolveRangeOutlineColor(double? meters) {
+    if (meters == null) return const Color(0xFF60A5FA);
+    if (meters <= 500) return const Color(0xFF60A5FA); // 0m - 500m: Biru aman
+    if (meters < 1000) return const Color(0xFFFACC15); // 500m - 1km: Kuning
+    return const Color(0xFFFF7675); // 1km ke atas: Merah alarm
+  }
+
+  Color _resolveRangeTextColor(double? meters) {
+    if (meters != null && meters >= 1000) {
+      return const Color(0xFFFF7675); // Teks merah alarm hanya saat >= 1km
+    }
+    return Colors.white;
   }
 
   Widget _buildHeroSection(
@@ -608,10 +693,15 @@ class _MainNavigatorState extends State<MainNavigator>
                 ? 'TO GO'
                 : 'GOOD';
 
-    final double headlineSize = (heroHeight * 0.17).clamp(44.0, 62.0);
-    final double headlineTop = (heroHeight * 0.145).clamp(38.0, 58.0);
+    final double headlineSize = (heroHeight * 0.128).clamp(32.0, 38.0);
     final double bikeWidth = (viewportWidth * 0.98).clamp(300.0, 450.0);
-    final double bikeHeight = (heroHeight * 0.76).clamp(190.0, 320.0);
+    final double bikeHeight = (heroHeight * 0.78).clamp(196.0, 324.0);
+    final double? distanceMeters = _computeDistanceMeters(mqttService);
+    final String distanceLabel = _formatDistanceLabel(distanceMeters);
+    final Color rangeOutlineColor = _resolveRangeOutlineColor(distanceMeters);
+    final Color rangeTextColor = _resolveRangeTextColor(distanceMeters);
+    final double dailyTripKm = mqttService.espDailyTripKm ?? _localDailyTripKm;
+    final String dailyTripLabel = '${dailyTripKm.toStringAsFixed(1)} km';
 
     return Container(
       height: heroHeight,
@@ -632,70 +722,229 @@ class _MainNavigatorState extends State<MainNavigator>
       child: Stack(
         clipBehavior: Clip.hardEdge,
         children: [
-          // Top-left Check Status badge showing live APP & ESP link state
+          // Giant stacked display headline top-left aligned level with telemetry HUD
           Positioned(
-            top: 12,
+            top: 18,
             left: 16,
-            child: GestureDetector(
-              onTap: () {
-                _showSnack(
-                  'APP: ${mqttService.isConnected ? "ON" : "OFF"} · ESP: ${mqttService.isDeviceOnline ? "ONLINE" : "OFFLINE"}',
-                );
-              },
-              child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF2B2D2F).withValues(alpha: 0.85),
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      isDeviceOffline ? 'Check Status · Offline' : 'Check Status',
-                      style: TextStyle(
-                        color: isDeviceOffline
-                            ? const Color(0xFFFF7675)
-                            : const Color(0xFFE5E7EB),
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-
-          // Giant stacked display headline behind vehicle render
-          Positioned(
-            top: headlineTop,
-            left: 14,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   line1,
-                  style: TextStyle(
+                  style: GoogleFonts.plusJakartaSans(
                     color: isAlarmOn ? const Color(0xFFFF7675) : Colors.white,
                     fontSize: headlineSize,
                     fontWeight: FontWeight.w800,
                     height: 0.94,
-                    letterSpacing: -1.5,
+                    letterSpacing: -1.3,
                   ),
                 ),
                 Text(
                   line2,
-                  style: TextStyle(
+                  style: GoogleFonts.plusJakartaSans(
                     color: isAlarmOn ? const Color(0xFFFF7675) : Colors.white,
                     fontSize: headlineSize,
                     fontWeight: FontWeight.w800,
                     height: 0.94,
-                    letterSpacing: -1.5,
+                    letterSpacing: -1.3,
                   ),
                 ),
               ],
+            ),
+          ),
+
+          // Top-right real-time Telemetry HUD matching reference layout:
+          // RANGE & DAILY side-by-side above top straight, tall NE hairpin, MQTT APP/BIKE below bottom straight
+          Positioned(
+            top: 14,
+            right: 10,
+            child: GestureDetector(
+              onTap: () {
+                _showSnack(
+                  'Range: $distanceLabel · Daily: $dailyTripLabel · APP: ${mqttService.isConnected ? "ON" : "OFF"} · BIKE: ${mqttService.isDeviceOnline ? "ONLINE" : "OFFLINE"}',
+                );
+              },
+              child: Builder(
+                builder: (context) {
+                  // APP untuk MQTT App, BIKE untuk MQTT ESP32
+                  final bool appSignalHealthy = mqttService.isConnected;
+                  final bool bikeSignalHealthy = mqttService.isDeviceOnline;
+
+                  return SizedBox(
+                    width: 174,
+                    height: 90,
+                    child: Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        // Sleek horizontal circuit with tall NE hairpin & 2 pulsing dots
+                        Positioned.fill(
+                          child: AnimatedBuilder(
+                            animation: _hudPulseController,
+                            builder: (context, _) {
+                              return CustomPaint(
+                                painter: _CircuitTrackPainter(
+                                  pulse: _hudPulseController.value,
+                                  trackGlowColor: rangeOutlineColor,
+                                  appDotColor: appSignalHealthy
+                                      ? rangeOutlineColor
+                                      : const Color(0xFFFF7675),
+                                  bikeDotColor: bikeSignalHealthy
+                                      ? rangeOutlineColor
+                                      : const Color(0xFFFF7675),
+                                  distanceMeters: distanceMeters,
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+
+                        // Top-left side-by-side telemetry: RANGE & DAILY
+                        Positioned(
+                          top: 6,
+                          left: 10,
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    'RANGE:',
+                                    style: GoogleFonts.plusJakartaSans(
+                                      color: distanceMeters != null &&
+                                              distanceMeters >= 1000
+                                          ? rangeTextColor
+                                          : const Color(0xFFB4B8BE),
+                                      fontSize: 8,
+                                      fontWeight: FontWeight.w600,
+                                      letterSpacing: 0.35,
+                                      height: 1.0,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 1),
+                                  Text(
+                                    distanceLabel,
+                                    style: GoogleFonts.plusJakartaSans(
+                                      color: rangeTextColor,
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w800,
+                                      height: 1.05,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(width: 12),
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    'DAILY:',
+                                    style: GoogleFonts.plusJakartaSans(
+                                      color: const Color(0xFFB4B8BE),
+                                      fontSize: 8,
+                                      fontWeight: FontWeight.w600,
+                                      letterSpacing: 0.35,
+                                      height: 1.0,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 1),
+                                  Text(
+                                    dailyTripLabel,
+                                    style: GoogleFonts.plusJakartaSans(
+                                      color: Colors.white,
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w800,
+                                      height: 1.05,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+
+                        // Bottom-right inline MQTT link row shifted slightly left from edge
+                        Positioned(
+                          bottom: 0,
+                          right: 16,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              Text(
+                                'MQTT',
+                                style: GoogleFonts.plusJakartaSans(
+                                  color: const Color(0xFFB4B8BE),
+                                  fontSize: 8,
+                                  fontWeight: FontWeight.w600,
+                                  letterSpacing: 0.3,
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              CustomPaint(
+                                size: const Size(11, 9),
+                                painter: _MiniSignalBarsPainter(
+                                  active: appSignalHealthy,
+                                  activeColor: const Color(0xFF60A5FA),
+                                ),
+                              ),
+                              const SizedBox(width: 2.5),
+                              Text(
+                                'APP',
+                                style: GoogleFonts.plusJakartaSans(
+                                  color: appSignalHealthy
+                                      ? Colors.white
+                                      : const Color(0xFFFF7675),
+                                  fontSize: 8.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const Padding(
+                                padding: EdgeInsets.symmetric(horizontal: 3),
+                                child: Text(
+                                  '/',
+                                  style: TextStyle(
+                                    color: Color(0xFF8C8F94),
+                                    fontSize: 8.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              CustomPaint(
+                                size: const Size(11, 9),
+                                painter: _MiniSignalBarsPainter(
+                                  active: bikeSignalHealthy,
+                                  activeColor: const Color(0xFF60A5FA),
+                                ),
+                              ),
+                              const SizedBox(width: 2.5),
+                              Text(
+                                'BIKE',
+                                style: GoogleFonts.plusJakartaSans(
+                                  color: bikeSignalHealthy
+                                      ? Colors.white
+                                      : const Color(0xFFFF7675),
+                                  fontSize: 8.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
             ),
           ),
 
@@ -968,7 +1217,8 @@ class _MainNavigatorState extends State<MainNavigator>
               child: CustomPaint(
                 size: const Size(24, 24),
                 painter: _StarterIconPainter(
-                  color: isStartActive ? Colors.greenAccent : Colors.white,
+                  color:
+                      isStartActive ? const Color(0xFF60A5FA) : Colors.white,
                 ),
               ),
             ),
@@ -1037,7 +1287,7 @@ class _MainNavigatorState extends State<MainNavigator>
               child: CustomPaint(
                 size: const Size(24, 24),
                 painter: _PowerOnOffIconPainter(
-                  color: isRelayOn ? Colors.greenAccent : Colors.white,
+                  color: isRelayOn ? const Color(0xFF60A5FA) : Colors.white,
                 ),
               ),
             ),
@@ -1248,6 +1498,10 @@ class _MainNavigatorState extends State<MainNavigator>
             _telemetryRow('Last Status Payload', mqttService.statusPower),
             _telemetryRow('Lock State', isLocked ? 'LOCKED' : 'UNLOCK'),
             _telemetryRow('Relay Power', isRelayOn ? 'ON' : 'OFF'),
+            _telemetryRow(
+              'Jarak App - ESP32',
+              _formatDistanceLabel(_computeDistanceMeters(mqttService)),
+            ),
           ],
         ),
       ),
@@ -1790,30 +2044,50 @@ class _PowerOnOffIconPainter extends CustomPainter {
   bool shouldRepaint(covariant _PowerOnOffIconPainter old) => old.color != color;
 }
 
-class _CarOutlineIconPainter extends CustomPainter {
-  _CarOutlineIconPainter({required this.color});
+class _ProcessorChipIconPainter extends CustomPainter {
+  _ProcessorChipIconPainter({required this.color});
   final Color color;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final p = _strokePaint(color, 1.3);
-    final body = Path()
-      ..moveTo(2, 13.5)
-      ..lineTo(3.5, 9.2)
-      ..lineTo(8.2, 5.2)
-      ..lineTo(17.8, 5.2)
-      ..lineTo(22.5, 9.5)
-      ..lineTo(24.5, 10.5)
-      ..lineTo(24.5, 14)
-      ..lineTo(2, 14)
-      ..close();
-    canvas.drawPath(body, p);
-    canvas.drawCircle(const Offset(6.8, 14.5), 2.1, p);
-    canvas.drawCircle(const Offset(19.8, 14.5), 2.1, p);
+    final double sx = size.width / 24.0;
+    final double sy = size.height / 24.0;
+    canvas.save();
+    canvas.scale(sx, sy);
+
+    final p = _strokePaint(color, 1.45);
+    // Outer processor package
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTWH(6, 6, 12, 12),
+        const Radius.circular(2),
+      ),
+      p,
+    );
+    // Inner silicon die
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTWH(9.5, 9.5, 5, 5),
+        const Radius.circular(0.8),
+      ),
+      p,
+    );
+
+    // Pins on all 4 sides
+    for (final pos in const [9.0, 12.0, 15.0]) {
+      // Top & bottom pins
+      canvas.drawLine(Offset(pos, 2.8), Offset(pos, 6.0), p);
+      canvas.drawLine(Offset(pos, 18.0), Offset(pos, 21.2), p);
+      // Left & right pins
+      canvas.drawLine(Offset(2.8, pos), Offset(6.0, pos), p);
+      canvas.drawLine(Offset(18.0, pos), Offset(21.2, pos), p);
+    }
+
+    canvas.restore();
   }
 
   @override
-  bool shouldRepaint(covariant _CarOutlineIconPainter old) =>
+  bool shouldRepaint(covariant _ProcessorChipIconPainter old) =>
       old.color != color;
 }
 
@@ -2072,4 +2346,168 @@ class _ElectricSuvVectorPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _ElectricSuvVectorPainter old) =>
       old.headlightsOn != headlightsOn || old.alarmActive != alarmActive;
+}
+
+class _MiniSignalBarsPainter extends CustomPainter {
+  _MiniSignalBarsPainter({
+    required this.active,
+    required this.activeColor,
+  });
+
+  final bool active;
+  final Color activeColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()..style = PaintingStyle.fill;
+    final Color barColor = active ? activeColor : const Color(0xFFFF7675);
+    final heights = [0.38, 0.68, 1.0];
+    final double barWidth = size.width / 4.2;
+
+    for (int i = 0; i < 3; i++) {
+      paint.color = (active || i == 0)
+          ? barColor
+          : const Color(0xFF4B5563);
+      final double h = size.height * heights[i];
+      final double x = i * (barWidth + 1.4);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(x, size.height - h, barWidth, h),
+          const Radius.circular(0.8),
+        ),
+        paint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _MiniSignalBarsPainter old) =>
+      old.active != active || old.activeColor != activeColor;
+}
+
+class _CircuitTrackPainter extends CustomPainter {
+  _CircuitTrackPainter({
+    required this.pulse,
+    required this.trackGlowColor,
+    required this.appDotColor,
+    required this.bikeDotColor,
+    required this.distanceMeters,
+  });
+
+  final double pulse;
+  final Color trackGlowColor;
+  final Color appDotColor;
+  final Color bikeDotColor;
+  final double? distanceMeters;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.scale(size.width / 176.0, size.height / 88.0);
+
+    // Sleek horizontal motorsport circuit matching reference silhouette
+    // Shifted slightly lower so RANGE & DAILY have breathing room from top bar
+    final trackPath = Path()
+      ..moveTo(40, 41)
+      ..lineTo(120, 41)
+      ..cubicTo(132, 41, 138, 33, 146, 22)
+      ..cubicTo(152, 13, 158, 10, 164, 13)
+      ..cubicTo(169, 16, 168, 25, 162, 35)
+      ..cubicTo(158, 42, 158, 46, 163, 52)
+      ..cubicTo(169, 58, 166, 67, 154, 67)
+      ..lineTo(64, 67)
+      ..cubicTo(54, 67, 49, 74, 38, 74)
+      ..cubicTo(31, 74, 24, 75, 17, 79)
+      ..cubicTo(9, 82, 6, 76, 12, 68)
+      ..lineTo(26, 49)
+      ..cubicTo(31, 43, 34, 41, 40, 41)
+      ..close();
+
+    // Soft outer range glow (blue / yellow / red)
+    canvas.drawPath(
+      trackPath,
+      Paint()
+        ..color = trackGlowColor.withValues(alpha: 0.28)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 7.4
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round,
+    );
+
+    // Dark outer casing border matching reference track look
+    canvas.drawPath(
+      trackPath,
+      Paint()
+        ..color = const Color(0xFF101214)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 5.4
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round,
+    );
+
+    // Crisp silver-white track surface ribbon
+    canvas.drawPath(
+      trackPath,
+      Paint()
+        ..color = const Color(0xFFDDE1E6)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3.1
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round,
+    );
+
+    // Strictly 2 pulsing dots along the circuit (App & Bike)
+    final metric = trackPath.computeMetrics().first;
+    final double totalLen = metric.length;
+
+    final double normRange = distanceMeters == null
+        ? 0.0
+        : (distanceMeters! / 1200.0).clamp(0.0, 1.0);
+    final Offset appPos =
+        metric.getTangentForOffset(totalLen * 0.08)?.position ??
+            const Offset(64, 38);
+    final Offset bikePos = metric
+            .getTangentForOffset(totalLen * (0.64 - normRange * 0.25))
+            ?.position ??
+        const Offset(68, 64);
+
+    _drawPulsingDot(canvas, appPos, appDotColor, pulse);
+    _drawPulsingDot(canvas, bikePos, bikeDotColor, (pulse + 0.35) % 1.0);
+
+    canvas.restore();
+  }
+
+  void _drawPulsingDot(
+    Canvas canvas,
+    Offset center,
+    Color color,
+    double phase,
+  ) {
+    final double haloRadius = 3.5 + (phase * 5.8);
+    final double haloAlpha = (1.0 - phase) * 0.58;
+
+    canvas.drawCircle(
+      center,
+      haloRadius,
+      Paint()..color = color.withValues(alpha: haloAlpha),
+    );
+    canvas.drawCircle(
+      center,
+      3.8,
+      Paint()..color = const Color(0xFF161719),
+    );
+    canvas.drawCircle(
+      center,
+      2.7,
+      Paint()..color = color,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _CircuitTrackPainter old) =>
+      old.pulse != pulse ||
+      old.trackGlowColor != trackGlowColor ||
+      old.appDotColor != appDotColor ||
+      old.bikeDotColor != bikeDotColor ||
+      old.distanceMeters != distanceMeters;
 }

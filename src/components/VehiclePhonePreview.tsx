@@ -11,6 +11,7 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
   activeHighlight,
   onControlTriggered,
 }) => {
+  const [isAppConnected, setIsAppConnected] = useState(true);
   const [isDeviceOnline, setIsDeviceOnline] = useState(true);
   const [isLocked, setIsLocked] = useState(true);
   const [isRelayOn, setIsRelayOn] = useState(false);
@@ -22,6 +23,8 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
   const [showSeatImage, setShowSeatImage] = useState(false);
   const [showFuelImage, setShowFuelImage] = useState(false);
   const [isStarterSliding, setIsStarterSliding] = useState(false);
+  const [simulatedDistanceMeters, setSimulatedDistanceMeters] = useState<number>(8);
+  const [dailyTripKm, setDailyTripKm] = useState<number>(42.5);
   const [activeNav, setActiveNav] = useState<number>(0);
   const [vehicleLabelIndex, setVehicleLabelIndex] = useState(0);
   const [statusMessage, setStatusMessage] = useState('OFF');
@@ -184,6 +187,7 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
       }
       setIsStarterActive(true);
       triggerStarterSlide();
+      setDailyTripKm((prev) => Number((prev + 0.1).toFixed(1)));
       onControlTriggered?.('starter', 'STARTER');
       triggerToast('STARTER');
     } else if (key === 'fuel') {
@@ -226,6 +230,38 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
     { key: 'alarm', src: '/assets/aistudio/alarm_97266a30.png', alt: 'Aerox 155 VVA Alarm Blink' },
   ];
 
+  const formattedDistance =
+    simulatedDistanceMeters < 1000
+      ? `${Math.round(simulatedDistanceMeters)} m`
+      : `${(simulatedDistanceMeters / 1000).toFixed(1)} km`;
+
+  const rangeOutlineColor =
+    simulatedDistanceMeters <= 500
+      ? '#60A5FA'
+      : simulatedDistanceMeters < 1000
+      ? '#FACC15'
+      : '#FF7675';
+
+  const rangeTextColorClass =
+    simulatedDistanceMeters >= 1000 ? 'text-[#FF7675]' : 'text-white';
+
+  // Logic sinyal: APP untuk MQTT App, BIKE untuk MQTT ESP32
+  const appSignalHealthy = isAppConnected;
+  const bikeSignalHealthy = isDeviceOnline;
+
+  const bikeDotCoords =
+    simulatedDistanceMeters <= 500
+      ? { cx: 68, cy: 67 }
+      : simulatedDistanceMeters < 1000
+      ? { cx: 154, cy: 67 }
+      : { cx: 164, cy: 13 };
+
+  const cyclePreviewDistance = () => {
+    setSimulatedDistanceMeters((prev) =>
+      prev <= 500 ? 750 : prev < 1000 ? 1400 : 8
+    );
+  };
+
   const heroLine1 = isAlarmAnimating
     ? 'ALARM'
     : isDeviceOffline
@@ -244,27 +280,42 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
   return (
     <div className="mx-auto flex w-full max-w-[378px] flex-col gap-3 select-none">
       {/* Hardware link simulator bar above phone */}
-      <div className="flex items-center justify-between rounded-lg border border-zinc-800 bg-[#16181C] px-3.5 py-2 text-xs">
-        <span className="text-zinc-400">
-          Simulasi ESP32 ({isDeviceOnline ? 'ONLINE' : 'OFFLINE'})
-        </span>
-        <button
-          type="button"
-          onClick={() => {
-            const next = !isDeviceOnline;
-            setIsDeviceOnline(next);
-            setStatusMessage(
-              next ? (isRelayOn ? 'ON' : 'OFF') : 'ESP32 OFFLINE'
-            );
-          }}
-          className={`min-h-[30px] rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
-            isDeviceOnline
-              ? 'bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
-              : 'bg-rose-500/15 text-rose-300 hover:bg-rose-500/25'
-          }`}
-        >
-          {isDeviceOnline ? 'ESP32 Online' : 'ESP32 Offline'}
-        </button>
+      <div className="flex items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-[#16181C] px-3 py-2 text-xs">
+        <span className="truncate text-zinc-400">Simulasi Link MQTT</span>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              const next = !isAppConnected;
+              setIsAppConnected(next);
+              triggerToast(next ? 'APP MQTT: ON' : 'APP MQTT: OFF');
+            }}
+            className={`min-h-[30px] rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
+              isAppConnected
+                ? 'bg-[#60A5FA]/15 text-[#60A5FA] hover:bg-[#60A5FA]/25'
+                : 'bg-[#FF7675]/15 text-[#FF7675] hover:bg-[#FF7675]/25'
+            }`}
+          >
+            {isAppConnected ? 'App ON' : 'App OFF'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const next = !isDeviceOnline;
+              setIsDeviceOnline(next);
+              setStatusMessage(
+                next ? (isRelayOn ? 'ON' : 'OFF') : 'ESP32 OFFLINE'
+              );
+            }}
+            className={`min-h-[30px] rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
+              isDeviceOnline
+                ? 'bg-[#60A5FA]/15 text-[#60A5FA] hover:bg-[#60A5FA]/25'
+                : 'bg-[#FF7675]/15 text-[#FF7675] hover:bg-[#FF7675]/25'
+            }`}
+          >
+            {isDeviceOnline ? 'ESP32 Online' : 'ESP32 Offline'}
+          </button>
+        </div>
       </div>
 
       {/* Crisp white device shell */}
@@ -311,18 +362,37 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
                 type="button"
                 onClick={() =>
                   triggerToast(
-                    `MQTT: Connected · ESP32: ${isDeviceOnline ? 'ONLINE' : 'OFFLINE'}`
+                    `MQTT: ${isAppConnected ? 'Connected' : 'Disconnected'} · ESP32: ${isDeviceOnline ? 'ONLINE' : 'OFFLINE'}`
                   )
                 }
                 aria-label="MQTT connection status"
                 className={`flex h-11 w-11 items-center justify-center rounded-md transition-colors hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 ${
-                  isDeviceOffline ? 'text-[#FF7675]' : 'text-white/95'
+                  isDeviceOffline || !isAppConnected ? 'text-[#FF7675]' : 'text-white/95'
                 }`}
               >
-                <svg className="h-[22px] w-[24px]" viewBox="0 0 26 20" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M2 13.5L3.5 9.2L8.2 5.2H17.8L22.5 9.5L24.5 10.5V14H2Z" />
-                  <circle cx="6.8" cy="14.5" r="2.1" fill="#3A3C3E" />
-                  <circle cx="19.8" cy="14.5" r="2.1" fill="#3A3C3E" />
+                <svg
+                  className="h-[21px] w-[21px]"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.45"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <rect x="6" y="6" width="12" height="12" rx="2" />
+                  <rect x="9.5" y="9.5" width="5" height="5" rx="0.8" />
+                  <line x1="9" y1="2.8" x2="9" y2="6" />
+                  <line x1="12" y1="2.8" x2="12" y2="6" />
+                  <line x1="15" y1="2.8" x2="15" y2="6" />
+                  <line x1="9" y1="18" x2="9" y2="21.2" />
+                  <line x1="12" y1="18" x2="12" y2="21.2" />
+                  <line x1="15" y1="18" x2="15" y2="21.2" />
+                  <line x1="2.8" y1="9" x2="6" y2="9" />
+                  <line x1="2.8" y1="12" x2="6" y2="12" />
+                  <line x1="2.8" y1="15" x2="6" y2="15" />
+                  <line x1="18" y1="9" x2="21.2" y2="9" />
+                  <line x1="18" y1="12" x2="21.2" y2="12" />
+                  <line x1="18" y1="15" x2="21.2" y2="15" />
                 </svg>
               </button>
             </div>
@@ -334,30 +404,202 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
               <div className="flex flex-1 flex-col justify-between">
                 {/* Hero Gradient + ALL GOOD + Vehicle (expands proportionally) */}
                 <div className="relative min-h-[290px] flex-1 overflow-hidden bg-gradient-to-b from-[#4F5153] via-[#353739] to-[#161719]">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      triggerToast(
-                        `APP: ON · ESP: ${isDeviceOnline ? 'ONLINE' : 'OFFLINE'}`
-                      )
-                    }
-                    className={`relative z-20 ml-4 mt-3.5 rounded-[4px] bg-[#2D2F31]/90 px-2.5 py-1 text-[11px] font-medium transition-colors hover:bg-[#3A3D40] ${
-                      isDeviceOffline ? 'text-[#FF7675]' : 'text-[#E5E7EB]'
-                    }`}
-                  >
-                    {isDeviceOffline ? 'Check Status · Offline' : 'Check Status'}
-                  </button>
-
-                  <div className="pointer-events-none relative z-10 mt-3 pl-3.5">
-                    <div
-                      className={`text-[54px] font-extrabold leading-[0.92] tracking-[-0.03em] ${
-                        isAlarmOn ? 'text-[#FF7675]' : 'text-white'
-                      }`}
-                    >
-                      {heroLine1}
-                      <br />
-                      {heroLine2}
+                  <div className="flex items-start justify-between px-3.5 pt-3.5">
+                    {/* Hero headline top-left aligned level with telemetry & circuit HUD */}
+                    <div className="pointer-events-none relative z-10 pt-1.5">
+                      <div
+                        className={`text-[36px] font-extrabold leading-[0.94] tracking-[-0.03em] ${
+                          isAlarmOn ? 'text-[#FF7675]' : 'text-white'
+                        }`}
+                      >
+                        {heroLine1}
+                        <br />
+                        {heroLine2}
+                      </div>
                     </div>
+
+                    {/* Top-right Real-time Telemetry HUD matching reference layout */}
+                    <button
+                      type="button"
+                      onClick={cyclePreviewDistance}
+                      title="Klik untuk uji jarak: 8m / 750m / 1.4km"
+                      aria-label={`Range ke ESP32 ${formattedDistance}`}
+                      className="relative z-20 -mr-1 h-[88px] w-[170px] shrink-0 text-left focus-visible:outline-none"
+                    >
+                      {/* Sleek horizontal circuit SVG with tall NE hairpin & strictly 2 pulsing dots */}
+                      <svg
+                        viewBox="0 0 176 88"
+                        className="absolute inset-0 h-full w-full overflow-visible"
+                      >
+                        {/* Outer range glow stroke */}
+                        <path
+                          d="M40 41 L120 41 C132 41 138 33 146 22 C152 13 158 10 164 13 C169 16 168 25 162 35 C158 42 158 46 163 52 C169 58 166 67 154 67 L64 67 C54 67 49 74 38 74 C31 74 24 75 17 79 C9 82 6 76 12 68 L26 49 C31 43 34 41 40 41 Z"
+                          fill="none"
+                          stroke={rangeOutlineColor}
+                          strokeOpacity="0.28"
+                          strokeWidth="7.4"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                        {/* Dark outer casing border matching reference track look */}
+                        <path
+                          d="M40 41 L120 41 C132 41 138 33 146 22 C152 13 158 10 164 13 C169 16 168 25 162 35 C158 42 158 46 163 52 C169 58 166 67 154 67 L64 67 C54 67 49 74 38 74 C31 74 24 75 17 79 C9 82 6 76 12 68 L26 49 C31 43 34 41 40 41 Z"
+                          fill="none"
+                          stroke="#101214"
+                          strokeWidth="5.4"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                        {/* Crisp silver-white track surface ribbon */}
+                        <path
+                          d="M40 41 L120 41 C132 41 138 33 146 22 C152 13 158 10 164 13 C169 16 168 25 162 35 C158 42 158 46 163 52 C169 58 166 67 154 67 L64 67 C54 67 49 74 38 74 C31 74 24 75 17 79 C9 82 6 76 12 68 L26 49 C31 43 34 41 40 41 Z"
+                          fill="none"
+                          stroke="#DDE1E6"
+                          strokeWidth="3.1"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+
+                        {/* Dot 1: APP pulsing dot on top straight */}
+                        <circle
+                          cx="64"
+                          cy="41"
+                          r="3.8"
+                          fill={appSignalHealthy ? rangeOutlineColor : '#FF7675'}
+                          className="animate-hud-pulse"
+                        />
+                        <circle cx="64" cy="41" r="3.8" fill="#161719" />
+                        <circle
+                          cx="64"
+                          cy="41"
+                          r="2.7"
+                          fill={appSignalHealthy ? rangeOutlineColor : '#FF7675'}
+                        />
+
+                        {/* Dot 2: BIKE pulsing dot along lower straight / NE hairpin */}
+                        <circle
+                          cx={bikeDotCoords.cx}
+                          cy={bikeDotCoords.cy}
+                          r="3.8"
+                          fill={bikeSignalHealthy ? rangeOutlineColor : '#FF7675'}
+                          className="animate-hud-pulse-delay"
+                        />
+                        <circle cx={bikeDotCoords.cx} cy={bikeDotCoords.cy} r="3.8" fill="#161719" />
+                        <circle
+                          cx={bikeDotCoords.cx}
+                          cy={bikeDotCoords.cy}
+                          r="2.7"
+                          fill={bikeSignalHealthy ? rangeOutlineColor : '#FF7675'}
+                        />
+                      </svg>
+
+                      {/* Top-left side-by-side telemetry: RANGE & DAILY shifted down slightly */}
+                      <div className="absolute top-[6px] left-[9px] flex items-start gap-3 leading-none">
+                        <div className="flex flex-col">
+                          <span
+                            className={`text-[8px] font-semibold tracking-[0.035em] ${
+                              simulatedDistanceMeters >= 1000
+                                ? 'text-[#FF7675]'
+                                : 'text-[#B4B8BE]'
+                            }`}
+                          >
+                            RANGE:
+                          </span>
+                          <span
+                            className={`mt-[1px] text-[13.5px] font-extrabold tabular-nums ${rangeTextColorClass}`}
+                          >
+                            {formattedDistance}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-col">
+                          <span className="text-[8px] font-semibold tracking-[0.035em] text-[#B4B8BE]">
+                            DAILY:
+                          </span>
+                          <span className="mt-[1px] text-[13.5px] font-extrabold tabular-nums text-white">
+                            {dailyTripKm.toFixed(1)} km
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Bottom-right inline MQTT link row shifted left away from screen edge */}
+                      <div className="absolute right-[14px] bottom-0 flex items-center gap-1 leading-none">
+                        <span className="text-[8px] font-semibold tracking-[0.03em] text-[#B4B8BE]">
+                          MQTT
+                        </span>
+                        <span className="ml-0.5 inline-flex items-center gap-0.5">
+                          <svg className="h-[9px] w-[11px]" viewBox="0 0 11 9">
+                            <rect
+                              x="0"
+                              y="5.5"
+                              width="2.4"
+                              height="3.5"
+                              rx="0.6"
+                              fill={appSignalHealthy ? '#60A5FA' : '#FF7675'}
+                            />
+                            <rect
+                              x="3.8"
+                              y="3"
+                              width="2.4"
+                              height="6"
+                              rx="0.6"
+                              fill={appSignalHealthy ? '#60A5FA' : '#4B5563'}
+                            />
+                            <rect
+                              x="7.6"
+                              y="0"
+                              width="2.4"
+                              height="9"
+                              rx="0.6"
+                              fill={appSignalHealthy ? '#60A5FA' : '#4B5563'}
+                            />
+                          </svg>
+                          <span
+                            className={`text-[8.5px] font-bold ${
+                              appSignalHealthy ? 'text-white' : 'text-[#FF7675]'
+                            }`}
+                          >
+                            APP
+                          </span>
+                        </span>
+                        <span className="text-[8.5px] font-semibold text-[#8C8F94]">/</span>
+                        <span className="inline-flex items-center gap-0.5">
+                          <svg className="h-[9px] w-[11px]" viewBox="0 0 11 9">
+                            <rect
+                              x="0"
+                              y="5.5"
+                              width="2.4"
+                              height="3.5"
+                              rx="0.6"
+                              fill={bikeSignalHealthy ? '#60A5FA' : '#FF7675'}
+                            />
+                            <rect
+                              x="3.8"
+                              y="3"
+                              width="2.4"
+                              height="6"
+                              rx="0.6"
+                              fill={bikeSignalHealthy ? '#60A5FA' : '#4B5563'}
+                            />
+                            <rect
+                              x="7.6"
+                              y="0"
+                              width="2.4"
+                              height="9"
+                              rx="0.6"
+                              fill={bikeSignalHealthy ? '#60A5FA' : '#4B5563'}
+                            />
+                          </svg>
+                          <span
+                            className={`text-[8.5px] font-bold ${
+                              bikeSignalHealthy ? 'text-white' : 'text-[#FF7675]'
+                            }`}
+                          >
+                            BIKE
+                          </span>
+                        </span>
+                      </div>
+                    </button>
                   </div>
 
                   <div
@@ -525,7 +767,7 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
                     >
                       <svg
                         className={`h-[22px] w-[22px] transition-colors ${
-                          isStarterActive ? 'text-emerald-400' : 'text-white'
+                          isStarterActive ? 'text-[#60A5FA]' : 'text-white'
                         }`}
                         viewBox="0 0 24 24"
                         fill="none"
@@ -584,7 +826,7 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
                     >
                       <svg
                         className={`h-[22px] w-[22px] transition-colors ${
-                          isRelayOn ? 'text-emerald-400' : 'text-white'
+                          isRelayOn ? 'text-[#60A5FA]' : 'text-white'
                         }`}
                         viewBox="0 0 24 24"
                         fill="none"
@@ -597,7 +839,7 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
                         <line x1="12" y1="3.2" x2="12" y2="11.8" />
                       </svg>
                       {isRelayOn && !powerDisabled && (
-                        <span className="mt-1 h-[2px] w-3.5 rounded-full bg-emerald-400" />
+                        <span className="mt-1 h-[2px] w-3.5 rounded-full bg-[#60A5FA]" />
                       )}
                     </button>
                   </div>
@@ -663,7 +905,7 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
                           Unit Telemetry
                         </div>
                         <div className="mt-1 text-[11.5px] leading-[1.35] text-[#D1D3D6]">
-                          APP: Connected
+                          APP: {isAppConnected ? 'Connected' : 'Offline'}
                           <br />
                           ESP: {isDeviceOnline ? 'Online' : 'Offline'}
                         </div>
@@ -679,7 +921,7 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
                 </div>
                 <div className="flex flex-1 items-center justify-center">
                   <div className="text-center">
-                    <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-rose-500/20 text-rose-400">
+                    <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-[#FF7675]/20 text-[#FF7675]">
                       <svg className="h-6 w-6" viewBox="0 0 24 24" fill="currentColor">
                         <path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5a2.5 2.5 0 0 1 0-5 2.5 2.5 0 0 1 0 5z" />
                       </svg>

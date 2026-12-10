@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:mqtt_client/mqtt_client.dart';
 import 'package:mqtt_client/mqtt_server_client.dart';
@@ -10,10 +11,16 @@ class MQTTService with ChangeNotifier {
   bool _isDeviceOnline = false; // Status ESP32
 
   String _statusPower = "OFF";
+  double? _espLatitude;
+  double? _espLongitude;
+  double? _espDailyTripKm;
 
   bool get isConnected => _isConnected;
   bool get isDeviceOnline => _isDeviceOnline;
   String get statusPower => _statusPower;
+  double? get espLatitude => _espLatitude;
+  double? get espLongitude => _espLongitude;
+  double? get espDailyTripKm => _espDailyTripKm;
 
   Timer? _heartbeatTimer;
 
@@ -71,6 +78,18 @@ class MQTTService with ChangeNotifier {
             notifyListeners();
           });
         }
+
+        // Real-time koordinat GPS dari ESP32
+        if (topic == 'iot/gps' ||
+            topic == 'iot/location' ||
+            topic == 'iot/status/gps') {
+          _parseEspCoordinates(payload);
+        }
+
+        // Real-time Daily Trip (km) dari ESP32
+        if (topic == 'iot/trip' || topic == 'iot/status/trip') {
+          _parseEspDailyTrip(payload);
+        }
         notifyListeners();
       });
     } catch (e) {
@@ -101,6 +120,75 @@ class MQTTService with ChangeNotifier {
     }
   }
 
+  void _parseEspCoordinates(String payload) {
+    final trimmed = payload.trim();
+    if (trimmed.isEmpty) return;
+    try {
+      if (trimmed.startsWith('{')) {
+        final decoded = jsonDecode(trimmed);
+        if (decoded is Map) {
+          final rawLat = decoded['lat'] ?? decoded['latitude'];
+          final rawLng = decoded['lng'] ?? decoded['lon'] ?? decoded['longitude'];
+          final parsedLat = rawLat is num
+              ? rawLat.toDouble()
+              : double.tryParse(rawLat?.toString() ?? '');
+          final parsedLng = rawLng is num
+              ? rawLng.toDouble()
+              : double.tryParse(rawLng?.toString() ?? '');
+          if (parsedLat != null && parsedLng != null) {
+            _espLatitude = parsedLat;
+            _espLongitude = parsedLng;
+            return;
+          }
+        }
+      }
+      final matches = RegExp(r'-?\d+(?:\.\d+)?').allMatches(trimmed).toList();
+      if (matches.length >= 2) {
+        final parsedLat = double.tryParse(matches[0].group(0) ?? '');
+        final parsedLng = double.tryParse(matches[1].group(0) ?? '');
+        if (parsedLat != null &&
+            parsedLng != null &&
+            parsedLat.abs() <= 90 &&
+            parsedLng.abs() <= 180) {
+          _espLatitude = parsedLat;
+          _espLongitude = parsedLng;
+        }
+      }
+    } catch (_) {
+      // Abaikan payload GPS yang tidak valid
+    }
+  }
+
+  void _parseEspDailyTrip(String payload) {
+    final trimmed = payload.trim();
+    if (trimmed.isEmpty) return;
+    try {
+      if (trimmed.startsWith('{')) {
+        final decoded = jsonDecode(trimmed);
+        if (decoded is Map) {
+          final rawTrip =
+              decoded['trip'] ?? decoded['dailyTrip'] ?? decoded['km'];
+          final parsed = rawTrip is num
+              ? rawTrip.toDouble()
+              : double.tryParse(rawTrip?.toString() ?? '');
+          if (parsed != null && parsed >= 0) {
+            _espDailyTripKm = parsed;
+            return;
+          }
+        }
+      }
+      final match = RegExp(r'\d+(?:\.\d+)?').firstMatch(trimmed);
+      if (match != null) {
+        final parsed = double.tryParse(match.group(0) ?? '');
+        if (parsed != null && parsed >= 0) {
+          _espDailyTripKm = parsed;
+        }
+      }
+    } catch (_) {
+      // Abaikan payload trip yang tidak valid
+    }
+  }
+
   void onConnected() {
     _isConnected = true;
     // Subscribe ke semua topik status dan device
@@ -110,6 +198,11 @@ class MQTTService with ChangeNotifier {
     _client!.subscribe('iot/status/seat', MqttQos.atLeastOnce);
     _client!.subscribe('iot/status/fuel', MqttQos.atLeastOnce);
     _client!.subscribe('iot/status/starter', MqttQos.atLeastOnce);
+    _client!.subscribe('iot/gps', MqttQos.atLeastOnce);
+    _client!.subscribe('iot/location', MqttQos.atLeastOnce);
+    _client!.subscribe('iot/status/gps', MqttQos.atLeastOnce);
+    _client!.subscribe('iot/trip', MqttQos.atLeastOnce);
+    _client!.subscribe('iot/status/trip', MqttQos.atLeastOnce);
     notifyListeners();
   }
 
