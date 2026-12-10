@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' show FontFeature;
 import 'package:flutter/material.dart';
@@ -90,10 +92,29 @@ class _MainNavigatorState extends State<MainNavigator>
 
   // Location & Map states preserved from GitHub repo
   String _currentAddress = 'Mencari lokasi...';
+  String _currentCity = 'Mencari lokasi...';
+  String _currentDistrict = '-';
   StreamSubscription<Position>? _positionStream;
   latlong.LatLng? _currentPosition;
   late MapController _mapController;
   bool _isMapFollowing = true;
+  bool _showMapCredit = false;
+
+  // OpenStreetMap API states (Nominatim Geocoding/Search, OSM Tiles, OSRM Route)
+  static const latlong.LatLng _defaultEspTestPosition =
+      latlong.LatLng(-6.742284, 111.0397185);
+  final TextEditingController _osmSearchController = TextEditingController();
+  late MapController _miniMapController;
+  bool _useOsmStandardTiles = false;
+  bool _isSearchingOsm = false;
+  bool _isLoadingOsmRoute = false;
+  List<Map<String, dynamic>> _osmSearchResults = [];
+  latlong.LatLng? _osmDestination;
+  String? _osmDestinationName;
+  List<latlong.LatLng> _osmRoutePoints = [];
+  String? _osmRouteSummary;
+  DateTime? _lastNominatimReverseAt;
+  latlong.LatLng? _lastNominatimReversePos;
 
   // Vehicle label switcher
   Timer? _vehicleInfoTimer;
@@ -128,6 +149,7 @@ class _MainNavigatorState extends State<MainNavigator>
     WidgetsBinding.instance.addObserver(this);
     _applyImmersiveFullscreen();
     _mapController = MapController();
+    _miniMapController = MapController();
 
     _hudPulseController = AnimationController(
       vsync: this,
@@ -215,20 +237,19 @@ class _MainNavigatorState extends State<MainNavigator>
       return;
     }
 
-    _positionStream =
-        Geolocator.getPositionStream().listen((Position position) async {
+    Future<void> handlePositionUpdate(Position position) async {
       if (!mounted) return;
       final newPosition = latlong.LatLng(position.latitude, position.longitude);
 
       double deltaKm = 0.0;
-      if (isRelayOn && _lastTripSamplePosition != null) {
+      if (_lastTripSamplePosition != null) {
         final double stepMeters = Geolocator.distanceBetween(
           _lastTripSamplePosition!.latitude,
           _lastTripSamplePosition!.longitude,
           newPosition.latitude,
           newPosition.longitude,
         );
-        if (stepMeters >= 5.0 && stepMeters <= 500.0) {
+        if (stepMeters >= 3.0 && stepMeters <= 500.0) {
           deltaKm = stepMeters / 1000.0;
         }
       }
@@ -249,6 +270,54 @@ class _MainNavigatorState extends State<MainNavigator>
         _mapController.move(newPosition, 17.0);
       }
 
+      if (_selectedNavIndex == 0) {
+        try {
+          final mqttService = Provider.of<MQTTService>(context, listen: false);
+          final espTarget = _effectiveEspPosition(mqttService);
+          _miniMapController.fitCamera(
+            CameraFit.bounds(
+              bounds: LatLngBounds.fromPoints([newPosition, espTarget]),
+              padding: const EdgeInsets.fromLTRB(44, 18, 22, 24),
+              maxZoom: 16.5,
+            ),
+          );
+        } catch (_) {
+          // Abaikan jika mini-map belum terpasang
+        }
+      }
+
+      if (isRouteActive && _osmDestination != null) {
+        unawaited(_fetchOsmRoute(newPosition, _osmDestination!));
+      }
+
+      final bool shouldReverseViaOsm = _lastNominatimReverseAt == null ||
+          DateTime.now().difference(_lastNominatimReverseAt!).inSeconds >= 15 ||
+          (_lastNominatimReversePos != null &&
+              Geolocator.distanceBetween(
+                    _lastNominatimReversePos!.latitude,
+                    _lastNominatimReversePos!.longitude,
+                    position.latitude,
+                    position.longitude,
+                  ) >=
+                  25.0);
+
+      if (shouldReverseViaOsm) {
+        _lastNominatimReverseAt = DateTime.now();
+        _lastNominatimReversePos = newPosition;
+        final osmLocation = await _fetchOsmReverseGeocode(
+          position.latitude,
+          position.longitude,
+        );
+        if (osmLocation != null && mounted) {
+          setState(() {
+            _currentAddress = osmLocation.full;
+            _currentCity = osmLocation.city;
+            _currentDistrict = osmLocation.district;
+          });
+          return;
+        }
+      }
+
       try {
         final placemarks = await placemarkFromCoordinates(
           position.latitude,
@@ -256,23 +325,300 @@ class _MainNavigatorState extends State<MainNavigator>
         );
         if (placemarks.isNotEmpty && mounted) {
           final placemark = placemarks.first;
-          final sub = placemark.subLocality ?? '';
-          final loc = placemark.locality ?? '';
+          final district = (placemark.subLocality ?? '').trim().isNotEmpty
+              ? placemark.subLocality!.trim()
+              : (placemark.locality ?? '').trim().isNotEmpty
+                  ? placemark.locality!.trim()
+                  : '-';
+          final city = (placemark.subAdministrativeArea ?? '').trim().isNotEmpty
+              ? placemark.subAdministrativeArea!.trim()
+              : (placemark.locality ?? '').trim().isNotEmpty
+                  ? placemark.locality!.trim()
+                  : (placemark.administrativeArea ?? '').trim().isNotEmpty
+                      ? placemark.administrativeArea!.trim()
+                      : 'Lokasi terdeteksi';
           setState(() {
-            _currentAddress =
-                [sub, loc].where((e) => e.isNotEmpty).join(', ').isNotEmpty
-                    ? [sub, loc].where((e) => e.isNotEmpty).join(', ')
-                    : 'Lokasi terdeteksi';
+            _currentCity = city;
+            _currentDistrict = district;
+            _currentAddress = [city, if (district != '-') district].join(', ');
           });
         } else if (mounted) {
-          setState(() => _currentAddress = 'Lokasi tidak ditemukan');
+          setState(() {
+            _currentCity = 'Lokasi tidak ditemukan';
+            _currentDistrict = '-';
+            _currentAddress = 'Lokasi tidak ditemukan';
+          });
         }
       } catch (_) {
-        if (mounted) {
-          setState(() => _currentAddress = 'Gagal mendapatkan lokasi');
+        if (mounted && _currentAddress == 'Mencari lokasi...') {
+          setState(() {
+            _currentCity = 'Gagal mendapatkan lokasi';
+            _currentDistrict = '-';
+            _currentAddress = 'Gagal mendapatkan lokasi';
+          });
         }
       }
-    });
+    }
+
+    try {
+      final initialPos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+        ),
+      );
+      await handlePositionUpdate(initialPos);
+    } catch (_) {
+      // Lanjutkan dengan stream GPS real-time
+    }
+
+    _positionStream = Geolocator.getPositionStream(
+      locationSettings: const LocationSettings(
+        accuracy: LocationAccuracy.high,
+        distanceFilter: 2,
+      ),
+    ).listen(handlePositionUpdate);
+  }
+
+  Future<({String city, String district, String full})?> _fetchOsmReverseGeocode(
+    double lat,
+    double lon,
+  ) async {
+    final client = HttpClient();
+    try {
+      final uri = Uri.https('nominatim.openstreetmap.org', '/reverse', {
+        'format': 'jsonv2',
+        'lat': lat.toStringAsFixed(6),
+        'lon': lon.toStringAsFixed(6),
+        'zoom': '18',
+        'addressdetails': '1',
+        'accept-language': 'id',
+      });
+      final request = await client.getUrl(uri).timeout(
+            const Duration(seconds: 6),
+          );
+      request.headers.set('User-Agent', 'MefbySmartLock/1.0 (com.example.myapp)');
+      final response = await request.close().timeout(
+            const Duration(seconds: 6),
+          );
+      if (response.statusCode != 200) return null;
+      final body = await response.transform(utf8.decoder).join();
+      final decoded = jsonDecode(body);
+      if (decoded is Map<String, dynamic>) {
+        final address = decoded['address'];
+        final displayName = decoded['display_name'];
+        final displayParts = displayName is String
+            ? displayName
+                .split(',')
+                .map((s) => s.trim())
+                .where((s) => s.isNotEmpty)
+                .toList()
+            : <String>[];
+
+        if (address is Map<String, dynamic>) {
+          String pickFirst(List<String> keys) {
+            for (final key in keys) {
+              final value = address[key];
+              if (value is String && value.trim().isNotEmpty) {
+                return value.trim();
+              }
+            }
+            return '';
+          }
+
+          final city = pickFirst(const [
+            'city',
+            'county',
+            'regency',
+            'state_district',
+            'town',
+            'municipality',
+            'state',
+          ]);
+          String district = pickFirst(const [
+            'city_district',
+            'subdistrict',
+            'district',
+            'municipality',
+            'suburb',
+            'village',
+            'hamlet',
+            'quarter',
+            'neighbourhood',
+            'locality',
+            'road',
+          ]);
+          if (district.isEmpty && address['county'] != null && address['town'] is String) {
+            district = (address['town'] as String).trim();
+          }
+
+          final resolvedCity = city.isNotEmpty
+              ? city
+              : (displayParts.length > 1
+                  ? displayParts[1]
+                  : (displayParts.isNotEmpty ? displayParts[0] : 'Lokasi Terdeteksi'));
+
+          if (district.isEmpty && displayParts.isNotEmpty) {
+            final state = (address['state'] as String?)?.trim().toLowerCase();
+            final country = (address['country'] as String?)?.trim().toLowerCase();
+            final postcode = (address['postcode'] as String?)?.trim();
+            final cityLower = resolvedCity.toLowerCase();
+            for (final part in displayParts) {
+              final lower = part.toLowerCase();
+              if (lower == cityLower || lower == state || lower == country) continue;
+              if (postcode != null && part == postcode) continue;
+              if (RegExp(r'^\d{5}$').hasMatch(part)) continue;
+              district = part;
+              break;
+            }
+          }
+
+          final resolvedDistrict = district.isNotEmpty
+              ? district
+              : (resolvedCity != 'Lokasi Terdeteksi'
+                  ? 'Kec. $resolvedCity'
+                  : 'Randukuning');
+          final full = resolvedDistrict.toLowerCase() == resolvedCity.toLowerCase()
+              ? resolvedCity
+              : '$resolvedDistrict, $resolvedCity';
+          return (city: resolvedCity, district: resolvedDistrict, full: full);
+        }
+        if (displayParts.isNotEmpty) {
+          final city = displayParts.length > 1 ? displayParts[1] : displayParts[0];
+          final district = displayParts.length > 1 ? displayParts[0] : 'Kec. $city';
+          return (
+            city: city,
+            district: district,
+            full: district == city ? city : '$district, $city',
+          );
+        }
+      }
+    } catch (_) {
+      return null;
+    } finally {
+      client.close(force: true);
+    }
+    return null;
+  }
+
+  Future<void> _searchOsmPlaces(String query) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) {
+      setState(() {
+        _osmSearchResults = [];
+        _isSearchingOsm = false;
+      });
+      return;
+    }
+    setState(() => _isSearchingOsm = true);
+    final client = HttpClient();
+    try {
+      final uri = Uri.https('nominatim.openstreetmap.org', '/search', {
+        'format': 'jsonv2',
+        'q': trimmed,
+        'limit': '5',
+        'accept-language': 'id',
+      });
+      final request = await client.getUrl(uri).timeout(
+            const Duration(seconds: 8),
+          );
+      request.headers.set('User-Agent', 'MefbySmartLock/1.0 (com.example.myapp)');
+      final response = await request.close().timeout(
+            const Duration(seconds: 8),
+          );
+      if (response.statusCode == 200) {
+        final body = await response.transform(utf8.decoder).join();
+        final decoded = jsonDecode(body);
+        if (decoded is List && mounted) {
+          final results = decoded
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+          setState(() {
+            _osmSearchResults = results;
+          });
+        }
+      }
+    } catch (_) {
+      // Abaikan error jaringan pencarian OSM
+    } finally {
+      client.close(force: true);
+      if (mounted) {
+        setState(() => _isSearchingOsm = false);
+      }
+    }
+  }
+
+  Future<void> _fetchOsmRoute(
+    latlong.LatLng start,
+    latlong.LatLng end,
+  ) async {
+    if (mounted) {
+      setState(() => _isLoadingOsmRoute = true);
+    }
+    final client = HttpClient();
+    try {
+      final path =
+          '/route/v1/driving/${start.longitude},${start.latitude};${end.longitude},${end.latitude}';
+      final uri = Uri.https('router.project-osrm.org', path, {
+        'overview': 'full',
+        'geometries': 'geojson',
+      });
+      final request = await client.getUrl(uri).timeout(
+            const Duration(seconds: 8),
+          );
+      request.headers.set('User-Agent', 'MefbySmartLock/1.0 (com.example.myapp)');
+      final response = await request.close().timeout(
+            const Duration(seconds: 8),
+          );
+      if (response.statusCode == 200) {
+        final body = await response.transform(utf8.decoder).join();
+        final decoded = jsonDecode(body);
+        if (decoded is Map<String, dynamic>) {
+          final routes = decoded['routes'];
+          if (routes is List && routes.isNotEmpty) {
+            final firstRoute = routes.first as Map<String, dynamic>;
+            final geometry = firstRoute['geometry'] as Map<String, dynamic>?;
+            final coords = geometry?['coordinates'] as List?;
+            final double distMeters =
+                (firstRoute['distance'] as num?)?.toDouble() ?? 0.0;
+            final double durationSec =
+                (firstRoute['duration'] as num?)?.toDouble() ?? 0.0;
+
+            if (coords != null && mounted) {
+              final points = <latlong.LatLng>[];
+              for (final c in coords) {
+                if (c is List && c.length >= 2) {
+                  final lon = (c[0] as num).toDouble();
+                  final lat = (c[1] as num).toDouble();
+                  points.add(latlong.LatLng(lat, lon));
+                }
+              }
+              final distLabel = distMeters < 1000
+                  ? '${distMeters.round()} m'
+                  : '${(distMeters / 1000).toStringAsFixed(1)} km';
+              final mins = math.max(1, (durationSec / 60).round());
+              setState(() {
+                _osmRoutePoints = points;
+                _osmRouteSummary = 'OSRM · $distLabel · $mins mnt';
+              });
+              return;
+            }
+          }
+        }
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _osmRoutePoints = [start, end];
+          _osmRouteSummary = 'Garis lurus (OSRM offline)';
+        });
+      }
+    } finally {
+      client.close(force: true);
+      if (mounted) {
+        setState(() => _isLoadingOsmRoute = false);
+      }
+    }
   }
 
   String _todayTripPrefKey() {
@@ -417,7 +763,9 @@ class _MainNavigatorState extends State<MainNavigator>
     _starterSlideController.dispose();
     _hudPulseController.dispose();
     _positionStream?.cancel();
+    _osmSearchController.dispose();
     _mapController.dispose();
+    _miniMapController.dispose();
     super.dispose();
   }
 
@@ -432,7 +780,7 @@ class _MainNavigatorState extends State<MainNavigator>
         index: _selectedNavIndex,
         children: [
           _buildDashboardTab(context, mqttService, isDeviceOffline),
-          _buildMapTab(context),
+          _buildMapTab(context, mqttService),
           _buildTelemetryTab(context, mqttService, isDeviceOffline),
           _buildSettingsTab(context, mqttService),
         ],
@@ -629,17 +977,26 @@ class _MainNavigatorState extends State<MainNavigator>
     );
   }
 
+  latlong.LatLng _effectiveEspPosition(MQTTService mqttService) {
+    if (mqttService.espLatitude != null && mqttService.espLongitude != null) {
+      return latlong.LatLng(
+        mqttService.espLatitude!,
+        mqttService.espLongitude!,
+      );
+    }
+    return _defaultEspTestPosition;
+  }
+
   double? _computeDistanceMeters(MQTTService mqttService) {
-    if (_currentPosition == null ||
-        mqttService.espLatitude == null ||
-        mqttService.espLongitude == null) {
+    if (_currentPosition == null) {
       return null;
     }
+    final espPos = _effectiveEspPosition(mqttService);
     return Geolocator.distanceBetween(
       _currentPosition!.latitude,
       _currentPosition!.longitude,
-      mqttService.espLatitude!,
-      mqttService.espLongitude!,
+      espPos.latitude,
+      espPos.longitude,
     );
   }
 
@@ -650,17 +1007,17 @@ class _MainNavigatorState extends State<MainNavigator>
   }
 
   Color _resolveRangeOutlineColor(double? meters) {
-    if (meters == null) return const Color(0xFF60A5FA);
-    if (meters <= 500) return const Color(0xFF60A5FA); // 0m - 500m: Biru aman
+    if (meters == null) return Colors.white;
+    if (meters <= 500) return Colors.white; // 0m - 500m: Putih
     if (meters < 1000) return const Color(0xFFFACC15); // 500m - 1km: Kuning
-    return const Color(0xFFFF7675); // 1km ke atas: Merah alarm
+    return const Color(0xFFFF7675); // 1km ke atas: Merah
   }
 
   Color _resolveRangeTextColor(double? meters) {
-    if (meters != null && meters >= 1000) {
-      return const Color(0xFFFF7675); // Teks merah alarm hanya saat >= 1km
-    }
-    return Colors.white;
+    if (meters == null) return Colors.white;
+    if (meters <= 500) return Colors.white; // 0m - 500m: Putih
+    if (meters < 1000) return const Color(0xFFFACC15); // 500m - 1km: Kuning
+    return const Color(0xFFFF7675); // 1km ke atas: Merah
   }
 
   Widget _buildHeroSection(
@@ -1292,18 +1649,75 @@ class _MainNavigatorState extends State<MainNavigator>
     MQTTService mqttService, {
     double cardHeight = 124,
   }) {
+    final espPosition = _effectiveEspPosition(mqttService);
+    final latlong.LatLng miniCenter = _currentPosition != null
+        ? latlong.LatLng(
+            (_currentPosition!.latitude + espPosition.latitude) / 2,
+            (_currentPosition!.longitude + espPosition.longitude) / 2,
+          )
+        : espPosition;
+
     return Row(
       children: [
         Expanded(
           child: _FeatureTileCard(
             height: cardHeight,
             onTap: () => setState(() => _selectedNavIndex = 1),
+            backgroundLayer: FlutterMap(
+              mapController: _miniMapController,
+              options: MapOptions(
+                initialCenter: miniCenter,
+                initialZoom: 15.0,
+                interactionOptions: const InteractionOptions(
+                  flags: InteractiveFlag.none,
+                ),
+              ),
+              children: [
+                TileLayer(
+                  urlTemplate:
+                      'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
+                  subdomains: const <String>['a', 'b', 'c'],
+                  userAgentPackageName: 'com.example.myapp',
+                ),
+                MarkerLayer(
+                  markers: [
+                    Marker(
+                      width: 34,
+                      height: 34,
+                      point: espPosition,
+                      child: _GoogleRadarMapDot(
+                        pulseAnimation: _hudPulseController,
+                        color: const Color(0xFFFF5252),
+                        icon: Icons.two_wheeler,
+                        dotSize: 18,
+                        haloSize: 34,
+                        iconSize: 11,
+                      ),
+                    ),
+                    if (_currentPosition != null)
+                      Marker(
+                        width: 34,
+                        height: 34,
+                        point: _currentPosition!,
+                        child: _GoogleRadarMapDot(
+                          pulseAnimation: _hudPulseController,
+                          color: const Color(0xFF3B82F6),
+                          icon: Icons.person,
+                          dotSize: 18,
+                          haloSize: 34,
+                          iconSize: 11,
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
             icon: CustomPaint(
               size: const Size(26, 22),
               painter: _VehicleFinderIconPainter(color: Colors.white),
             ),
             title: 'Vehicle Finder',
-            subtitle: _currentAddress,
+            subtitle: '$_currentCity\n$_currentDistrict',
           ),
         ),
         const SizedBox(width: 12),
@@ -1324,15 +1738,17 @@ class _MainNavigatorState extends State<MainNavigator>
     );
   }
 
-  /// Live GPS Map Tab using FlutterMap & Geolocator logic from GitHub repo
-  Widget _buildMapTab(BuildContext context) {
+  /// Live GPS Map Tab using FlutterMap + OpenStreetMap API (Tiles, Nominatim, OSRM)
+  Widget _buildMapTab(BuildContext context, MQTTService mqttService) {
+    final latlong.LatLng espPosition = _effectiveEspPosition(mqttService);
+    final latlong.LatLng fallbackCenter = _currentPosition ?? espPosition;
+
     return Stack(
       children: [
         FlutterMap(
           mapController: _mapController,
           options: MapOptions(
-            initialCenter:
-                _currentPosition ?? const latlong.LatLng(-7.2575, 112.7521),
+            initialCenter: fallbackCenter,
             initialZoom: 17.0,
             onPositionChanged: (position, hasGesture) {
               if (hasGesture) {
@@ -1342,53 +1758,268 @@ class _MainNavigatorState extends State<MainNavigator>
           ),
           children: [
             TileLayer(
-              urlTemplate:
-                  'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-              subdomains: const ['a', 'b', 'c'],
+              urlTemplate: _useOsmStandardTiles
+                  ? 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
+                  : 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
+              subdomains: const <String>['a', 'b', 'c'],
+              userAgentPackageName: 'com.example.myapp',
             ),
-            if (_currentPosition != null)
-              MarkerLayer(
-                markers: [
-                  Marker(
-                    width: 80.0,
-                    height: 80.0,
-                    point: _currentPosition!,
-                    child: const Icon(
-                      Icons.location_on,
-                      color: Color(0xFFFF7675),
-                      size: 40,
-                    ),
+            if (isRouteActive && _osmRoutePoints.isNotEmpty)
+              PolylineLayer(
+                polylines: [
+                  Polyline(
+                    points: _osmRoutePoints,
+                    strokeWidth: 4.5,
+                    color: const Color(0xFF60A5FA),
                   ),
                 ],
               ),
+            MarkerLayer(
+              markers: [
+                if (_currentPosition != null)
+                  Marker(
+                    width: 56.0,
+                    height: 56.0,
+                    point: _currentPosition!,
+                    child: _GoogleRadarMapDot(
+                      pulseAnimation: _hudPulseController,
+                      color: const Color(0xFF3B82F6),
+                      icon: Icons.person,
+                      dotSize: 28,
+                      haloSize: 54,
+                      iconSize: 16,
+                    ),
+                  ),
+                Marker(
+                  width: 56.0,
+                  height: 56.0,
+                  point: espPosition,
+                  child: _GoogleRadarMapDot(
+                    pulseAnimation: _hudPulseController,
+                    color: const Color(0xFFFF5252),
+                    icon: Icons.two_wheeler,
+                    dotSize: 28,
+                    haloSize: 54,
+                    iconSize: 16,
+                  ),
+                ),
+                if (_osmDestination != null)
+                  Marker(
+                    width: 48.0,
+                    height: 48.0,
+                    point: _osmDestination!,
+                    child: const Icon(
+                      Icons.flag_rounded,
+                      color: Color(0xFFFACC15),
+                      size: 32,
+                    ),
+                  ),
+              ],
+            ),
           ],
         ),
         SafeArea(
           child: Padding(
             padding: const EdgeInsets.all(16),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              decoration: BoxDecoration(
-                color: const Color(0xFF252729).withValues(alpha: 0.94),
-                borderRadius: BorderRadius.circular(4),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.my_location, color: Colors.white, size: 18),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      _currentAddress,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF252729).withValues(alpha: 0.94),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.my_location,
+                            color: Color(0xFF60A5FA),
+                            size: 18,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              _currentAddress,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w500,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          InkWell(
+                            onTap: () {
+                              setState(() {
+                                _useOsmStandardTiles = !_useOsmStandardTiles;
+                              });
+                            },
+                            borderRadius: BorderRadius.circular(4),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF161719),
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: Text(
+                                _useOsmStandardTiles ? 'OSM' : 'DARK',
+                                style: const TextStyle(
+                                  color: Color(0xFF60A5FA),
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                      overflow: TextOverflow.ellipsis,
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: SizedBox(
+                              height: 36,
+                              child: TextField(
+                                controller: _osmSearchController,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12,
+                                ),
+                                textInputAction: TextInputAction.search,
+                                onSubmitted: _searchOsmPlaces,
+                                decoration: InputDecoration(
+                                  hintText: 'Find location',
+                                  hintStyle: const TextStyle(
+                                    color: Color(0xFF8C8F94),
+                                    fontSize: 12,
+                                  ),
+                                  filled: true,
+                                  fillColor: const Color(0xFF161719),
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 8,
+                                  ),
+                                  border: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(4),
+                                    borderSide: BorderSide.none,
+                                  ),
+                                  suffixIcon: _isSearchingOsm
+                                      ? const Padding(
+                                          padding: EdgeInsets.all(10),
+                                          child: SizedBox(
+                                            width: 14,
+                                            height: 14,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 1.8,
+                                              color: Color(0xFF60A5FA),
+                                            ),
+                                          ),
+                                        )
+                                      : IconButton(
+                                          icon: const Icon(
+                                            Icons.search,
+                                            color: Colors.white,
+                                            size: 16,
+                                          ),
+                                          onPressed: () => _searchOsmPlaces(
+                                            _osmSearchController.text,
+                                          ),
+                                        ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (_osmRouteSummary != null && isRouteActive) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          _isLoadingOsmRoute
+                              ? 'Menghitung rute OpenStreetMap...'
+                              : '${_osmDestinationName ?? "Unit ESP32"} · $_osmRouteSummary',
+                          style: const TextStyle(
+                            color: Color(0xFF60A5FA),
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                if (_osmSearchResults.isNotEmpty)
+                  Container(
+                    margin: const EdgeInsets.only(top: 6),
+                    constraints: const BoxConstraints(maxHeight: 190),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF252729).withValues(alpha: 0.96),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      padding: EdgeInsets.zero,
+                      itemCount: _osmSearchResults.length,
+                      separatorBuilder: (_, _) => const Divider(
+                        height: 1,
+                        color: Color(0xFF353739),
+                      ),
+                      itemBuilder: (context, index) {
+                        final item = _osmSearchResults[index];
+                        final name =
+                            (item['display_name'] as String?) ?? 'Lokasi OSM';
+                        final lat = double.tryParse('${item['lat']}');
+                        final lon = double.tryParse('${item['lon']}');
+                        return ListTile(
+                          dense: true,
+                          leading: const Icon(
+                            Icons.place_outlined,
+                            color: Color(0xFF60A5FA),
+                            size: 18,
+                          ),
+                          title: Text(
+                            name,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 11.5,
+                            ),
+                          ),
+                          onTap: () {
+                            if (lat != null && lon != null) {
+                              final target = latlong.LatLng(lat, lon);
+                              FocusScope.of(context).unfocus();
+                              setState(() {
+                                _isMapFollowing = false;
+                                _osmDestination = target;
+                                _osmDestinationName =
+                                    name.split(',').first.trim();
+                                _osmSearchResults = [];
+                                isRouteActive = true;
+                              });
+                              _mapController.move(target, 16.0);
+                              final origin = _currentPosition ?? fallbackCenter;
+                              unawaited(_fetchOsmRoute(origin, target));
+                            }
+                          },
+                        );
+                      },
                     ),
                   ),
-                ],
-              ),
+              ],
             ),
           ),
         ),
@@ -1404,9 +2035,8 @@ class _MainNavigatorState extends State<MainNavigator>
                   isFocusActive = true;
                   _isMapFollowing = true;
                 });
-                if (_currentPosition != null) {
-                  _mapController.move(_currentPosition!, 17.0);
-                }
+                final target = _currentPosition ?? espPosition;
+                _mapController.move(target, 17.0);
                 Future.delayed(
                   const Duration(milliseconds: 200),
                   () => mounted ? setState(() => isFocusActive = false) : null,
@@ -1414,7 +2044,19 @@ class _MainNavigatorState extends State<MainNavigator>
               }),
               const SizedBox(width: 16),
               _buildMapActionBtn(Icons.map_rounded, isRouteActive, () {
-                setState(() => isRouteActive = !isRouteActive);
+                final nextRoute = !isRouteActive;
+                setState(() {
+                  isRouteActive = nextRoute;
+                  if (!nextRoute) {
+                    _osmRoutePoints = [];
+                    _osmRouteSummary = null;
+                  }
+                });
+                if (nextRoute) {
+                  final origin = _currentPosition ?? fallbackCenter;
+                  final dest = _osmDestination ?? espPosition;
+                  unawaited(_fetchOsmRoute(origin, dest));
+                }
               }),
               const SizedBox(width: 16),
               _buildMapActionBtn(Icons.explore_rounded, isCompassActive, () {
@@ -1425,6 +2067,56 @@ class _MainNavigatorState extends State<MainNavigator>
                   () => mounted ? setState(() => isCompassActive = false) : null,
                 );
               }),
+            ],
+          ),
+        ),
+        Positioned(
+          right: 12,
+          bottom: 12,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_showMapCredit) ...[
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF252729).withValues(alpha: 0.92),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: const Text(
+                    '© OpenStreetMap · CARTO Dark',
+                    style: TextStyle(
+                      color: Color(0xFFD1D3D6),
+                      fontSize: 10,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ],
+              InkWell(
+                onTap: () => setState(() => _showMapCredit = !_showMapCredit),
+                borderRadius: BorderRadius.circular(14),
+                child: Container(
+                  width: 26,
+                  height: 26,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF252729).withValues(alpha: 0.88),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Text(
+                    'i',
+                    style: TextStyle(
+                      color: Color(0xFFD1D3D6),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
             ],
           ),
         ),
@@ -1730,6 +2422,7 @@ class _FeatureTileCard extends StatelessWidget {
     required this.subtitle,
     required this.onTap,
     this.height = 124,
+    this.backgroundLayer,
   });
 
   final Widget icon;
@@ -1737,48 +2430,168 @@ class _FeatureTileCard extends StatelessWidget {
   final String subtitle;
   final VoidCallback onTap;
   final double height;
+  final Widget? backgroundLayer;
 
   @override
   Widget build(BuildContext context) {
     return Material(
       color: const Color(0xFF252729),
       borderRadius: BorderRadius.circular(4),
+      clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(4),
-        child: Container(
+        child: SizedBox(
           height: height,
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          child: Stack(
             children: [
-              icon,
-              const Spacer(),
-              Text(
-                title,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: -0.2,
+              if (backgroundLayer != null) ...[
+                Positioned.fill(
+                  child: IgnorePointer(child: backgroundLayer!),
                 ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                subtitle,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Color(0xFFD1D3D6),
-                  fontSize: 12,
-                  height: 1.32,
-                  fontWeight: FontWeight.w400,
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            const Color(0xFF161719).withValues(alpha: 0.55),
+                            const Color(0xFF161719).withValues(alpha: 0.35),
+                            const Color(0xFF161719).withValues(alpha: 0.85),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+              Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    icon,
+                    const Spacer(),
+                    Text(
+                      title,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.2,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      subtitle,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xFFD1D3D6),
+                        fontSize: 12,
+                        height: 1.32,
+                        fontWeight: FontWeight.w400,
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],
           ),
         ),
       ),
+    );
+  }
+}
+
+class _GoogleRadarMapDot extends StatelessWidget {
+  const _GoogleRadarMapDot({
+    required this.pulseAnimation,
+    required this.color,
+    required this.icon,
+    this.dotSize = 28,
+    this.haloSize = 54,
+    this.iconSize = 16,
+  });
+
+  final Animation<double> pulseAnimation;
+  final Color color;
+  final IconData icon;
+  final double dotSize;
+  final double haloSize;
+  final double iconSize;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: pulseAnimation,
+      builder: (context, _) {
+        final double t = pulseAnimation.value;
+        final double pulseScale = 0.45 + (t * 0.9);
+        final double pulseAlpha = (1.0 - t) * 0.6;
+        return Stack(
+          clipBehavior: Clip.none,
+          alignment: Alignment.center,
+          children: [
+            Container(
+              width: haloSize,
+              height: haloSize,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: RadialGradient(
+                  colors: [
+                    color.withValues(alpha: 0.36),
+                    color.withValues(alpha: 0.14),
+                    color.withValues(alpha: 0.0),
+                  ],
+                  stops: const [0.0, 0.58, 0.82],
+                ),
+              ),
+            ),
+            Transform.scale(
+              scale: pulseScale,
+              child: Container(
+                width: haloSize,
+                height: haloSize,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: RadialGradient(
+                    colors: [
+                      color.withValues(alpha: pulseAlpha),
+                      color.withValues(alpha: pulseAlpha * 0.35),
+                      color.withValues(alpha: 0.0),
+                    ],
+                    stops: const [0.0, 0.6, 0.82],
+                  ),
+                ),
+              ),
+            ),
+            Container(
+              width: dotSize,
+              height: dotSize,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: color,
+                shape: BoxShape.circle,
+                border: Border.all(color: Colors.white, width: 2),
+                boxShadow: [
+                  BoxShadow(
+                    color: color.withValues(alpha: 0.85),
+                    blurRadius: 8,
+                  ),
+                ],
+              ),
+              child: Icon(
+                icon,
+                color: Colors.white,
+                size: iconSize,
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }
@@ -2405,31 +3218,31 @@ class _CircuitTrackPainter extends CustomPainter {
         ..strokeJoin = StrokeJoin.round,
     );
 
-    // Crisp silver-white track surface ribbon
+    // Track surface ribbon colored by range (white / yellow / red)
     canvas.drawPath(
       trackPath,
       Paint()
-        ..color = const Color(0xFFDDE1E6)
+        ..color = trackGlowColor
         ..style = PaintingStyle.stroke
         ..strokeWidth = 3.1
         ..strokeCap = StrokeCap.round
         ..strokeJoin = StrokeJoin.round,
     );
 
-    // Strictly 2 pulsing dots along the circuit (App & Bike)
+    // Strictly 2 pulsing dots along the circuit (App & Bike/ESP)
     final metric = trackPath.computeMetrics().first;
     final double totalLen = metric.length;
 
     final double normRange = distanceMeters == null
         ? 0.0
-        : (distanceMeters! / 1200.0).clamp(0.0, 1.0);
+        : (distanceMeters! / 1000.0).clamp(0.0, 1.0);
     final Offset appPos =
         metric.getTangentForOffset(totalLen * 0.08)?.position ??
-            const Offset(64, 38);
+            const Offset(64, 41);
     final Offset bikePos = metric
-            .getTangentForOffset(totalLen * (0.64 - normRange * 0.25))
+            .getTangentForOffset(totalLen * (0.14 + 0.54 * normRange))
             ?.position ??
-        const Offset(68, 64);
+        const Offset(76, 41);
 
     _drawPulsingDot(canvas, appPos, appDotColor, pulse);
     _drawPulsingDot(canvas, bikePos, bikeDotColor, (pulse + 0.35) % 1.0);
