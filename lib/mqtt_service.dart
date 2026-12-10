@@ -98,7 +98,7 @@ class MQTTService with ChangeNotifier {
       client.onConnected = onConnected;
       client.onDisconnected = onDisconnected;
       client.onAutoReconnect = onAutoReconnect;
-      client.onAutoConnected = onConnected;
+      client.onAutoReconnected = onConnected;
 
       final connMess = MqttConnectMessage()
           .withClientIdentifier(resolvedClientId)
