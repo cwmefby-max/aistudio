@@ -98,11 +98,10 @@ class MQTTService with ChangeNotifier {
       client.onConnected = onConnected;
       client.onDisconnected = onDisconnected;
       client.onAutoReconnect = onAutoReconnect;
-      client.onAutoReconnected = onConnected;
+      client.onAutoReconnected = onAutoReconnected;
 
       final connMess = MqttConnectMessage()
           .withClientIdentifier(resolvedClientId)
-          .authenticateAs(username, password)
           .keepAliveFor(20)
           .startClean()
           .withWillQos(MqttQos.atLeastOnce);
@@ -110,75 +109,91 @@ class MQTTService with ChangeNotifier {
 
       _client = client;
 
+      await _loadLastStatus();
+
       await client.connect(username, password);
 
       if (client.connectionStatus?.state != MqttConnectionState.connected) {
-        disconnect();
-        return;
+        throw StateError(
+          'MQTT connection did not reach the connected state '
+          '(state: ${client.connectionStatus?.state})',
+        );
       }
-
-      await _loadLastStatus();
-
-      _updatesSubscription = client.updates?.listen(
-        (List<MqttReceivedMessage<MqttMessage?>>? c) {
-          if (c == null || c.isEmpty) return;
-          final MqttPublishMessage recMess =
-              c[0].payload as MqttPublishMessage;
-          final String payload = MqttPublishPayload.bytesToStringAsString(
-            recMess.payload.message,
-          );
-          final String topic = c[0].topic;
-          final String normalizedPayload = payload.trim().toUpperCase();
-
-          // Daftar semua topik status yang akan diperhatikan
-          const List<String> statusTopics = [
-            'iot/status/power',
-            'iot/status/alarm',
-            'iot/status/seat',
-            'iot/status/fuel',
-            'iot/status/starter',
-          ];
-
-          // Jika topik yang masuk adalah salah satu dari topik status di atas
-          if (statusTopics.contains(topic)) {
-            _statusPower = payload.trim();
-            _saveLastStatus('lastStatus', _statusPower);
-          }
-
-          // Logika untuk status online/offline device ESP32
-          if (topic == 'iot/status/device') {
-            if (normalizedPayload == 'ONLINE') {
-              _isDeviceOnline = true;
-              _heartbeatTimer?.cancel();
-              _heartbeatTimer = Timer(const Duration(seconds: 15), () {
-                _isDeviceOnline = false;
-                notifyListeners();
-              });
-            } else if (normalizedPayload == 'OFFLINE') {
-              _heartbeatTimer?.cancel();
-              _isDeviceOnline = false;
-            }
-          }
-
-          // Real-time koordinat GPS dari ESP32
-          if (topic == 'iot/gps' ||
-              topic == 'iot/location' ||
-              topic == 'iot/status/gps') {
-            _parseEspCoordinates(payload);
-          }
-
-          // Real-time Daily Trip (km) dari ESP32
-          if (topic == 'iot/trip' || topic == 'iot/status/trip') {
-            _parseEspDailyTrip(payload);
-          }
-          notifyListeners();
-        },
-      );
-    } catch (_) {
+    } catch (error, stackTrace) {
+      _logConnectionFailure(error, stackTrace, username, password);
       disconnect();
     } finally {
       _isConnecting = false;
     }
+  }
+
+  void _listenForUpdates() {
+    if (_updatesSubscription != null) return;
+    final updates = _client?.updates;
+    if (updates == null) {
+      throw StateError('MQTT updates stream was not initialized');
+    }
+
+    _updatesSubscription = updates.listen(
+      (List<MqttReceivedMessage<MqttMessage?>>? c) {
+        if (c == null || c.isEmpty) return;
+        final MqttPublishMessage recMess =
+            c[0].payload as MqttPublishMessage;
+        final String payload = MqttPublishPayload.bytesToStringAsString(
+          recMess.payload.message,
+        );
+        final String topic = c[0].topic;
+        final String normalizedPayload = payload.trim().toUpperCase();
+
+        if (topic == 'iot/status/power') {
+          _statusPower = payload.trim();
+          _saveLastStatus('lastStatus', _statusPower);
+        }
+
+        if (topic == 'iot/status/device') {
+          if (normalizedPayload == 'ONLINE') {
+            _isDeviceOnline = true;
+            _heartbeatTimer?.cancel();
+            _heartbeatTimer = Timer(const Duration(seconds: 15), () {
+              _isDeviceOnline = false;
+              notifyListeners();
+            });
+          } else if (normalizedPayload == 'OFFLINE') {
+            _heartbeatTimer?.cancel();
+            _isDeviceOnline = false;
+          }
+        }
+
+        if (topic == 'iot/gps' ||
+            topic == 'iot/location' ||
+            topic == 'iot/status/gps') {
+          _parseEspCoordinates(payload);
+        }
+
+        if (topic == 'iot/trip' || topic == 'iot/status/trip') {
+          _parseEspDailyTrip(payload);
+        }
+        notifyListeners();
+      },
+    );
+  }
+
+  void _logConnectionFailure(
+    Object error,
+    StackTrace stackTrace,
+    String username,
+    String password,
+  ) {
+    var safeError = error.toString();
+    var safeStackTrace = stackTrace.toString();
+    for (final secret in [username, password]) {
+      if (secret.isNotEmpty) {
+        safeError = safeError.replaceAll(secret, '[REDACTED]');
+        safeStackTrace = safeStackTrace.replaceAll(secret, '[REDACTED]');
+      }
+    }
+    debugPrint('MQTT connection failed: $safeError');
+    debugPrint('MQTT connection stack trace:\n$safeStackTrace');
   }
 
   Future<void> _loadLastStatus() async {
@@ -282,10 +297,12 @@ class MQTTService with ChangeNotifier {
   void onAutoReconnect() {
     _isConnected = false;
     _isDeviceOnline = false;
+    _heartbeatTimer?.cancel();
     notifyListeners();
   }
 
   void onConnected() {
+    _listenForUpdates();
     _isConnected = true;
     // Subscribe ke semua topik status, GPS, dan trip ESP32
     _client?.subscribe('iot/status/device', MqttQos.atLeastOnce);
@@ -299,6 +316,11 @@ class MQTTService with ChangeNotifier {
     _client?.subscribe('iot/status/gps', MqttQos.atLeastOnce);
     _client?.subscribe('iot/trip', MqttQos.atLeastOnce);
     _client?.subscribe('iot/status/trip', MqttQos.atLeastOnce);
+    notifyListeners();
+  }
+
+  void onAutoReconnected() {
+    _isConnected = true;
     notifyListeners();
   }
 
