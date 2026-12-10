@@ -175,7 +175,7 @@ class _MainNavigatorState extends State<MainNavigator>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final mqttService = Provider.of<MQTTService>(context, listen: false);
       if (!mqttService.isConnected) {
-        mqttService.connect('test.mosquitto.org', 'flutter_gempara_client');
+        mqttService.connect();
       }
       _initializeLocationStream();
     });
@@ -590,10 +590,7 @@ class _MainNavigatorState extends State<MainNavigator>
             tooltip: 'Status Koneksi & Sistem',
             onPressed: () {
               if (!mqttService.isConnected) {
-                mqttService.connect(
-                  'test.mosquitto.org',
-                  'flutter_gempara_client',
-                );
+                mqttService.connect();
                 setState(() => _unitStatusText = 'RECONNECTING');
               } else {
                 setState(() {
@@ -1466,7 +1463,10 @@ class _MainNavigatorState extends State<MainNavigator>
               ),
             ),
             const SizedBox(height: 16),
-            _telemetryRow('Broker', 'test.mosquitto.org:1883'),
+            _telemetryRow('Broker', mqttService.brokerDisplay),
+            _telemetryRow('Protocol', 'MQTT over WSS / TLS'),
+            _telemetryRow('App Client ID', mqttService.activeClientId),
+            _telemetryRow('ESP32 Client ID', MQTTService.esp32ClientId),
             _telemetryRow(
               'App Connection',
               mqttService.isConnected ? 'CONNECTED' : 'DISCONNECTED',
@@ -1503,12 +1503,17 @@ class _MainNavigatorState extends State<MainNavigator>
             label,
             style: const TextStyle(color: Color(0xFFD1D3D6), fontSize: 13),
           ),
-          Text(
-            value,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 13,
-              fontWeight: FontWeight.w700,
+          const SizedBox(width: 12),
+          Flexible(
+            child: Text(
+              value,
+              textAlign: TextAlign.end,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+              ),
             ),
           ),
         ],
@@ -1550,10 +1555,7 @@ class _MainNavigatorState extends State<MainNavigator>
                 ),
                 onPressed: () {
                   mqttService.disconnect();
-                  mqttService.connect(
-                    'test.mosquitto.org',
-                    'flutter_gempara_client',
-                  );
+                  mqttService.connect();
                   setState(() => _unitStatusText = 'RECONNECTING');
                 },
                 child: const Text(

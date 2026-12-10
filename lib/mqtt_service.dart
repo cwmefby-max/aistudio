@@ -1,15 +1,29 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:mqtt_client/mqtt_client.dart';
 import 'package:mqtt_client/mqtt_server_client.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class MQTTService with ChangeNotifier {
+  static const String defaultBrokerHost =
+      'sf1d606c.ala.asia-southeast1.emqxsl.com';
+  static const int defaultWssPort = 8084;
+  static const String defaultWssUrl =
+      'wss://sf1d606c.ala.asia-southeast1.emqxsl.com/mqtt';
+  static const String defaultUsername = 'cwmefby@gmail.com';
+  static const String defaultPassword = 'Arema1987.';
+  static const String esp32ClientId = 'ESP32_Smartlock_Mefby';
+
   MqttServerClient? _client;
+  StreamSubscription<List<MqttReceivedMessage<MqttMessage?>>>?
+      _updatesSubscription;
+  bool _isConnecting = false;
   bool _isConnected = false;
   bool _isDeviceOnline = false; // Status ESP32
 
+  String _activeClientId = generateClientId();
   String _statusPower = "OFF";
   double? _espLatitude;
   double? _espLongitude;
@@ -17,6 +31,8 @@ class MQTTService with ChangeNotifier {
 
   bool get isConnected => _isConnected;
   bool get isDeviceOnline => _isDeviceOnline;
+  String get activeClientId => _activeClientId;
+  String get brokerDisplay => '$defaultBrokerHost:$defaultWssPort';
   String get statusPower => _statusPower;
   double? get espLatitude => _espLatitude;
   double? get espLongitude => _espLongitude;
@@ -24,76 +40,144 @@ class MQTTService with ChangeNotifier {
 
   Timer? _heartbeatTimer;
 
-  Future<void> connect(String server, String clientIdentifier) async {
-    _client = MqttServerClient(server, clientIdentifier);
-    _client!.port = 1883;
-    _client!.logging(on: false);
+  static String generateClientId() {
+    final int ts = DateTime.now().millisecondsSinceEpoch;
+    final int rand = math.Random().nextInt(9000) + 1000;
+    return 'flutter_mefby_${ts}_$rand';
+  }
 
-    _client!.keepAlivePeriod = 20;
-    _client!.autoReconnect = true;
-    _client!.resubscribeOnAutoReconnect = true;
+  String _normalizeWssServer(String server) {
+    final trimmed = server.trim();
+    if (trimmed.isEmpty) return defaultWssUrl;
+    if (trimmed.startsWith('wss://') || trimmed.startsWith('ws://')) {
+      final uri = Uri.parse(trimmed);
+      if (uri.path.isEmpty || uri.path == '/') {
+        return uri.replace(path: '/mqtt').toString();
+      }
+      return trimmed;
+    }
+    return 'wss://$trimmed/mqtt';
+  }
 
-    _client!.onConnected = onConnected;
-    _client!.onDisconnected = onDisconnected;
-
-    final connMess = MqttConnectMessage()
-        .withClientIdentifier(clientIdentifier)
-        .startClean()
-        .withWillQos(MqttQos.atLeastOnce);
-    _client!.connectionMessage = connMess;
+  Future<void> connect([
+    String server = defaultWssUrl,
+    String? clientIdentifier,
+    int port = defaultWssPort,
+    String username = defaultUsername,
+    String password = defaultPassword,
+  ]) async {
+    if (_isConnecting) return;
+    _isConnecting = true;
 
     try {
-      await _client!.connect();
+      await _updatesSubscription?.cancel();
+      _updatesSubscription = null;
+      _client?.disconnect();
+
+      final String resolvedUrl = _normalizeWssServer(server);
+      final String resolvedClientId = (clientIdentifier == null ||
+              clientIdentifier.trim().isEmpty ||
+              clientIdentifier.trim() == esp32ClientId)
+          ? generateClientId()
+          : clientIdentifier.trim();
+      _activeClientId = resolvedClientId;
+
+      final client = MqttServerClient.withPort(
+        resolvedUrl,
+        resolvedClientId,
+        port,
+      );
+      client.useWebSocket = true;
+      client.websocketProtocols = MqttClientConstants.protocolsSingleDefault;
+      client.logging(on: false);
+      client.setProtocolV311();
+      client.keepAlivePeriod = 20;
+      client.autoReconnect = true;
+      client.resubscribeOnAutoReconnect = true;
+
+      client.onConnected = onConnected;
+      client.onDisconnected = onDisconnected;
+      client.onAutoReconnect = onAutoReconnect;
+      client.onAutoConnected = onConnected;
+
+      final connMess = MqttConnectMessage()
+          .withClientIdentifier(resolvedClientId)
+          .authenticateAs(username, password)
+          .keepAliveFor(20)
+          .startClean()
+          .withWillQos(MqttQos.atLeastOnce);
+      client.connectionMessage = connMess;
+
+      _client = client;
+
+      await client.connect(username, password);
+
+      if (client.connectionStatus?.state != MqttConnectionState.connected) {
+        disconnect();
+        return;
+      }
+
       await _loadLastStatus();
 
-      _client!.updates!.listen((List<MqttReceivedMessage<MqttMessage?>>? c) {
-        final MqttPublishMessage recMess = c![0].payload as MqttPublishMessage;
-        final String payload = MqttPublishPayload.bytesToStringAsString(
-          recMess.payload.message,
-        );
-        final String topic = c[0].topic;
+      _updatesSubscription = client.updates?.listen(
+        (List<MqttReceivedMessage<MqttMessage?>>? c) {
+          if (c == null || c.isEmpty) return;
+          final MqttPublishMessage recMess =
+              c[0].payload as MqttPublishMessage;
+          final String payload = MqttPublishPayload.bytesToStringAsString(
+            recMess.payload.message,
+          );
+          final String topic = c[0].topic;
+          final String normalizedPayload = payload.trim().toUpperCase();
 
-        // Daftar semua topik status yang akan diperhatikan
-        final List<String> statusTopics = [
-          'iot/status/power',
-          'iot/status/alarm',
-          'iot/status/seat',
-          'iot/status/fuel',
-          'iot/status/starter',
-        ];
+          // Daftar semua topik status yang akan diperhatikan
+          const List<String> statusTopics = [
+            'iot/status/power',
+            'iot/status/alarm',
+            'iot/status/seat',
+            'iot/status/fuel',
+            'iot/status/starter',
+          ];
 
-        // Jika topik yang masuk adalah salah satu dari topik status di atas
-        if (statusTopics.contains(topic)) {
-          // Perbarui status dan simpan
-          _statusPower = payload;
-          _saveLastStatus('lastStatus', payload);
-        }
+          // Jika topik yang masuk adalah salah satu dari topik status di atas
+          if (statusTopics.contains(topic)) {
+            _statusPower = payload.trim();
+            _saveLastStatus('lastStatus', _statusPower);
+          }
 
-        // Logika untuk status online/offline device
-        if (topic == 'iot/status/device' && payload == 'ONLINE') {
-          _isDeviceOnline = true;
-          _heartbeatTimer?.cancel();
-          _heartbeatTimer = Timer(Duration(seconds: 15), () {
-            _isDeviceOnline = false;
-            notifyListeners();
-          });
-        }
+          // Logika untuk status online/offline device ESP32
+          if (topic == 'iot/status/device') {
+            if (normalizedPayload == 'ONLINE') {
+              _isDeviceOnline = true;
+              _heartbeatTimer?.cancel();
+              _heartbeatTimer = Timer(const Duration(seconds: 15), () {
+                _isDeviceOnline = false;
+                notifyListeners();
+              });
+            } else if (normalizedPayload == 'OFFLINE') {
+              _heartbeatTimer?.cancel();
+              _isDeviceOnline = false;
+            }
+          }
 
-        // Real-time koordinat GPS dari ESP32
-        if (topic == 'iot/gps' ||
-            topic == 'iot/location' ||
-            topic == 'iot/status/gps') {
-          _parseEspCoordinates(payload);
-        }
+          // Real-time koordinat GPS dari ESP32
+          if (topic == 'iot/gps' ||
+              topic == 'iot/location' ||
+              topic == 'iot/status/gps') {
+            _parseEspCoordinates(payload);
+          }
 
-        // Real-time Daily Trip (km) dari ESP32
-        if (topic == 'iot/trip' || topic == 'iot/status/trip') {
-          _parseEspDailyTrip(payload);
-        }
-        notifyListeners();
-      });
-    } catch (e) {
+          // Real-time Daily Trip (km) dari ESP32
+          if (topic == 'iot/trip' || topic == 'iot/status/trip') {
+            _parseEspDailyTrip(payload);
+          }
+          notifyListeners();
+        },
+      );
+    } catch (_) {
       disconnect();
+    } finally {
+      _isConnecting = false;
     }
   }
 
@@ -105,11 +189,17 @@ class MQTTService with ChangeNotifier {
 
   Future<void> _saveLastStatus(String key, String value) async {
     final prefs = await SharedPreferences.getInstance();
-    prefs.setString(key, value);
+    await prefs.setString(key, value);
   }
 
   void disconnect() {
+    _heartbeatTimer?.cancel();
+    _updatesSubscription?.cancel();
+    _updatesSubscription = null;
     _client?.disconnect();
+    _isConnected = false;
+    _isDeviceOnline = false;
+    notifyListeners();
   }
 
   void publish(String topic, String message) {
@@ -189,24 +279,31 @@ class MQTTService with ChangeNotifier {
     }
   }
 
+  void onAutoReconnect() {
+    _isConnected = false;
+    _isDeviceOnline = false;
+    notifyListeners();
+  }
+
   void onConnected() {
     _isConnected = true;
-    // Subscribe ke semua topik status dan device
-    _client!.subscribe('iot/status/device', MqttQos.atLeastOnce);
-    _client!.subscribe('iot/status/power', MqttQos.atLeastOnce);
-    _client!.subscribe('iot/status/alarm', MqttQos.atLeastOnce);
-    _client!.subscribe('iot/status/seat', MqttQos.atLeastOnce);
-    _client!.subscribe('iot/status/fuel', MqttQos.atLeastOnce);
-    _client!.subscribe('iot/status/starter', MqttQos.atLeastOnce);
-    _client!.subscribe('iot/gps', MqttQos.atLeastOnce);
-    _client!.subscribe('iot/location', MqttQos.atLeastOnce);
-    _client!.subscribe('iot/status/gps', MqttQos.atLeastOnce);
-    _client!.subscribe('iot/trip', MqttQos.atLeastOnce);
-    _client!.subscribe('iot/status/trip', MqttQos.atLeastOnce);
+    // Subscribe ke semua topik status, GPS, dan trip ESP32
+    _client?.subscribe('iot/status/device', MqttQos.atLeastOnce);
+    _client?.subscribe('iot/status/power', MqttQos.atLeastOnce);
+    _client?.subscribe('iot/status/alarm', MqttQos.atLeastOnce);
+    _client?.subscribe('iot/status/seat', MqttQos.atLeastOnce);
+    _client?.subscribe('iot/status/fuel', MqttQos.atLeastOnce);
+    _client?.subscribe('iot/status/starter', MqttQos.atLeastOnce);
+    _client?.subscribe('iot/gps', MqttQos.atLeastOnce);
+    _client?.subscribe('iot/location', MqttQos.atLeastOnce);
+    _client?.subscribe('iot/status/gps', MqttQos.atLeastOnce);
+    _client?.subscribe('iot/trip', MqttQos.atLeastOnce);
+    _client?.subscribe('iot/status/trip', MqttQos.atLeastOnce);
     notifyListeners();
   }
 
   void onDisconnected() {
+    _heartbeatTimer?.cancel();
     _isConnected = false;
     _isDeviceOnline = false;
     notifyListeners();

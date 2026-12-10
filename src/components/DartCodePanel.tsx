@@ -150,7 +150,7 @@ export const DartCodePanel: React.FC<DartCodePanelProps> = ({
             Kabel Logic MQTT (cwmefby-max/mqtt)
           </h2>
           <span className="font-mono text-xs text-blue-400">
-            {lastMqttLog ?? 'test.mosquitto.org:1883 · siap diuji'}
+            {lastMqttLog ?? 'sf1d606c.ala.asia-southeast1.emqxsl.com:8084 (WSS) · siap diuji'}
           </span>
         </div>
 

@@ -29,6 +29,9 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
   const [vehicleLabelIndex, setVehicleLabelIndex] = useState(0);
   const [statusMessage, setStatusMessage] = useState('OFF');
   const [imageFailed, setImageFailed] = useState(false);
+  const [previewClientId] = useState(
+    () => `flutter_mefby_${Date.now().toString().slice(-6)}`
+  );
 
   const alarmTimerRef = useRef<number | null>(null);
   const seatImageTimerRef = useRef<number | null>(null);
@@ -949,13 +952,23 @@ export const VehiclePhonePreview: React.FC<VehiclePhonePreviewProps> = ({
                   {activeNav === 2 ? 'MQTT Telemetry' : 'Broker Settings'}
                 </h3>
                 <div className="space-y-2 text-xs">
-                  <div className="flex justify-between rounded-[4px] bg-[#252729] p-3">
-                    <span className="text-zinc-400">Broker</span>
-                    <span className="font-mono text-white">test.mosquitto.org:1883</span>
+                  <div className="flex justify-between gap-2 rounded-[4px] bg-[#252729] p-3">
+                    <span className="shrink-0 text-zinc-400">Broker</span>
+                    <span className="truncate font-mono text-white">
+                      sf1d606c.ala.asia-southeast1.emqxsl.com:8084
+                    </span>
                   </div>
-                  <div className="flex justify-between rounded-[4px] bg-[#252729] p-3">
-                    <span className="text-zinc-400">Client ID</span>
-                    <span className="font-mono text-white">flutter_gempara_client</span>
+                  <div className="flex justify-between gap-2 rounded-[4px] bg-[#252729] p-3">
+                    <span className="shrink-0 text-zinc-400">Protocol</span>
+                    <span className="font-mono text-white">MQTT over WSS / TLS</span>
+                  </div>
+                  <div className="flex justify-between gap-2 rounded-[4px] bg-[#252729] p-3">
+                    <span className="shrink-0 text-zinc-400">App Client ID</span>
+                    <span className="font-mono text-white">{previewClientId}</span>
+                  </div>
+                  <div className="flex justify-between gap-2 rounded-[4px] bg-[#252729] p-3">
+                    <span className="shrink-0 text-zinc-400">ESP32 Client ID</span>
+                    <span className="font-mono text-white">ESP32_Smartlock_Mefby</span>
                   </div>
                   <div className="flex justify-between rounded-[4px] bg-[#252729] p-3">
                     <span className="text-zinc-400">Lock State</span>
