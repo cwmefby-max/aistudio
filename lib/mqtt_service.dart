@@ -17,14 +17,21 @@ class MQTTService with ChangeNotifier {
   static const String esp32ClientId = 'ESP32_Smartlock_Mefby';
 
   MqttServerClient? _client;
+  MqttServerClient? _listeningClient;
   StreamSubscription<List<MqttReceivedMessage<MqttMessage?>>>?
       _updatesSubscription;
   bool _isConnecting = false;
   bool _isConnected = false;
   bool _isDeviceOnline = false; // Status ESP32
+  bool _hasSubscribedInitial = false;
 
   String _activeClientId = generateClientId();
   String _statusPower = "OFF";
+  String _statusAlarm = "OFF";
+  String _statusSeat = "OFF";
+  String _statusFuel = "OFF";
+  String _statusStarter = "OFF";
+  String? _lastError;
   double? _espLatitude;
   double? _espLongitude;
   double? _espDailyTripKm;
@@ -34,6 +41,11 @@ class MQTTService with ChangeNotifier {
   String get activeClientId => _activeClientId;
   String get brokerDisplay => '$defaultBrokerHost:$defaultWssPort';
   String get statusPower => _statusPower;
+  String get statusAlarm => _statusAlarm;
+  String get statusSeat => _statusSeat;
+  String get statusFuel => _statusFuel;
+  String get statusStarter => _statusStarter;
+  String? get lastError => _lastError;
   double? get espLatitude => _espLatitude;
   double? get espLongitude => _espLongitude;
   double? get espDailyTripKm => _espDailyTripKm;
@@ -59,6 +71,103 @@ class MQTTService with ChangeNotifier {
     return 'wss://$trimmed/mqtt';
   }
 
+  void _detachClientCallbacks(MqttServerClient? client) {
+    if (client == null) return;
+    client.onConnected = null;
+    client.onDisconnected = null;
+    client.onAutoReconnect = null;
+    client.onAutoReconnected = null;
+  }
+
+  void _attachUpdatesListener(MqttServerClient? client) {
+    if (client == null) return;
+    if (identical(_listeningClient, client) && _updatesSubscription != null) {
+      return;
+    }
+    final updates = client.updates;
+    if (updates == null) return;
+    _updatesSubscription?.cancel();
+    _updatesSubscription = updates.listen(_handleUpdates);
+    _listeningClient = client;
+  }
+
+  void _subscribeAllTopics(MqttServerClient? client) {
+    if (client == null ||
+        client.connectionStatus?.state != MqttConnectionState.connected) {
+      return;
+    }
+    client.subscribe('iot/status/device', MqttQos.atLeastOnce);
+    client.subscribe('iot/status/power', MqttQos.atLeastOnce);
+    client.subscribe('iot/status/alarm', MqttQos.atLeastOnce);
+    client.subscribe('iot/status/seat', MqttQos.atLeastOnce);
+    client.subscribe('iot/status/fuel', MqttQos.atLeastOnce);
+    client.subscribe('iot/status/starter', MqttQos.atLeastOnce);
+    client.subscribe('iot/gps', MqttQos.atLeastOnce);
+    client.subscribe('iot/location', MqttQos.atLeastOnce);
+    client.subscribe('iot/status/gps', MqttQos.atLeastOnce);
+    client.subscribe('iot/trip', MqttQos.atLeastOnce);
+    client.subscribe('iot/status/trip', MqttQos.atLeastOnce);
+    _hasSubscribedInitial = true;
+  }
+
+  void _handleUpdates(List<MqttReceivedMessage<MqttMessage?>>? messages) {
+    if (messages == null || messages.isEmpty) return;
+
+    for (final msg in messages) {
+      final payloadMessage = msg.payload;
+      if (payloadMessage is! MqttPublishMessage) continue;
+
+      final String payload = MqttPublishPayload.bytesToStringAsString(
+        payloadMessage.payload.message,
+      );
+      final String topic = msg.topic;
+      final String trimmedPayload = payload.trim();
+      final String normalizedPayload = trimmedPayload.toUpperCase();
+
+      if (topic == 'iot/status/power') {
+        _statusPower = trimmedPayload;
+        _saveLastStatus('lastStatus', _statusPower);
+      } else if (topic == 'iot/status/alarm') {
+        _statusAlarm = trimmedPayload;
+      } else if (topic == 'iot/status/seat') {
+        _statusSeat = trimmedPayload;
+      } else if (topic == 'iot/status/fuel') {
+        _statusFuel = trimmedPayload;
+      } else if (topic == 'iot/status/starter') {
+        _statusStarter = trimmedPayload;
+      }
+
+      // Logika untuk status online/offline device ESP32
+      if (topic == 'iot/status/device') {
+        if (normalizedPayload == 'ONLINE') {
+          _isDeviceOnline = true;
+          _heartbeatTimer?.cancel();
+          _heartbeatTimer = Timer(const Duration(seconds: 15), () {
+            _isDeviceOnline = false;
+            notifyListeners();
+          });
+        } else if (normalizedPayload == 'OFFLINE') {
+          _heartbeatTimer?.cancel();
+          _isDeviceOnline = false;
+        }
+      }
+
+      // Real-time koordinat GPS dari ESP32
+      if (topic == 'iot/gps' ||
+          topic == 'iot/location' ||
+          topic == 'iot/status/gps') {
+        _parseEspCoordinates(payload);
+      }
+
+      // Real-time Daily Trip (km) dari ESP32
+      if (topic == 'iot/trip' || topic == 'iot/status/trip') {
+        _parseEspDailyTrip(payload);
+      }
+    }
+
+    notifyListeners();
+  }
+
   Future<void> connect([
     String server = defaultWssUrl,
     String? clientIdentifier,
@@ -68,11 +177,20 @@ class MQTTService with ChangeNotifier {
   ]) async {
     if (_isConnecting) return;
     _isConnecting = true;
+    _lastError = null;
 
     try {
+      await _loadLastStatus();
+
       await _updatesSubscription?.cancel();
       _updatesSubscription = null;
-      _client?.disconnect();
+      _listeningClient = null;
+      _hasSubscribedInitial = false;
+
+      final previousClient = _client;
+      _detachClientCallbacks(previousClient);
+      previousClient?.disconnect();
+      _client = null;
 
       final String resolvedUrl = _normalizeWssServer(server);
       final String resolvedClientId = (clientIdentifier == null ||
@@ -92,6 +210,8 @@ class MQTTService with ChangeNotifier {
       client.logging(on: false);
       client.setProtocolV311();
       client.keepAlivePeriod = 20;
+      client.connectTimeoutPeriod = 15000;
+      client.connectionTimeout = 10000;
       client.autoReconnect = true;
       client.resubscribeOnAutoReconnect = true;
 
@@ -105,95 +225,58 @@ class MQTTService with ChangeNotifier {
           .keepAliveFor(20)
           .startClean()
           .withWillQos(MqttQos.atLeastOnce);
+
+      if (username.isNotEmpty) {
+        connMess.authenticateAs(username, password);
+      }
       client.connectionMessage = connMess;
 
       _client = client;
 
-      await _loadLastStatus();
+      await client.connect();
 
-      await client.connect(username, password);
-
-      if (client.connectionStatus?.state != MqttConnectionState.connected) {
-        throw StateError(
-          'MQTT connection did not reach the connected state '
-          '(state: ${client.connectionStatus?.state})',
-        );
+      final status = client.connectionStatus;
+      if (status?.state != MqttConnectionState.connected) {
+        _lastError =
+            'Connection failed: state=${status?.state}, returnCode=${status?.returnCode}';
+        debugPrint('[MQTTService] $_lastError');
+        disconnect();
+        return;
       }
-    } catch (error, stackTrace) {
-      _logConnectionFailure(error, stackTrace, username, password);
-      disconnect();
+
+      _attachUpdatesListener(client);
+      if (!_hasSubscribedInitial) {
+        _subscribeAllTopics(client);
+      }
+    } on NoConnectionException catch (e, st) {
+      _lastError =
+          'NoConnectionException: $e (state=${_client?.connectionStatus?.state}, returnCode=${_client?.connectionStatus?.returnCode})';
+      debugPrint('[MQTTService] $_lastError\n$st');
+      _resetDisconnectedState();
+    } catch (e, st) {
+      _lastError = 'MQTT connect error (${e.runtimeType}): $e';
+      debugPrint('[MQTTService] $_lastError\n$st');
+      _resetDisconnectedState();
     } finally {
       _isConnecting = false;
     }
   }
 
-  void _listenForUpdates() {
-    if (_updatesSubscription != null) return;
-    final updates = _client?.updates;
-    if (updates == null) {
-      throw StateError('MQTT updates stream was not initialized');
-    }
-
-    _updatesSubscription = updates.listen(
-      (List<MqttReceivedMessage<MqttMessage?>>? c) {
-        if (c == null || c.isEmpty) return;
-        final MqttPublishMessage recMess =
-            c[0].payload as MqttPublishMessage;
-        final String payload = MqttPublishPayload.bytesToStringAsString(
-          recMess.payload.message,
-        );
-        final String topic = c[0].topic;
-        final String normalizedPayload = payload.trim().toUpperCase();
-
-        if (topic == 'iot/status/power') {
-          _statusPower = payload.trim();
-          _saveLastStatus('lastStatus', _statusPower);
-        }
-
-        if (topic == 'iot/status/device') {
-          if (normalizedPayload == 'ONLINE') {
-            _isDeviceOnline = true;
-            _heartbeatTimer?.cancel();
-            _heartbeatTimer = Timer(const Duration(seconds: 15), () {
-              _isDeviceOnline = false;
-              notifyListeners();
-            });
-          } else if (normalizedPayload == 'OFFLINE') {
-            _heartbeatTimer?.cancel();
-            _isDeviceOnline = false;
-          }
-        }
-
-        if (topic == 'iot/gps' ||
-            topic == 'iot/location' ||
-            topic == 'iot/status/gps') {
-          _parseEspCoordinates(payload);
-        }
-
-        if (topic == 'iot/trip' || topic == 'iot/status/trip') {
-          _parseEspDailyTrip(payload);
-        }
-        notifyListeners();
-      },
-    );
-  }
-
-  void _logConnectionFailure(
-    Object error,
-    StackTrace stackTrace,
-    String username,
-    String password,
-  ) {
-    var safeError = error.toString();
-    var safeStackTrace = stackTrace.toString();
-    for (final secret in [username, password]) {
-      if (secret.isNotEmpty) {
-        safeError = safeError.replaceAll(secret, '[REDACTED]');
-        safeStackTrace = safeStackTrace.replaceAll(secret, '[REDACTED]');
-      }
-    }
-    debugPrint('MQTT connection failed: $safeError');
-    debugPrint('MQTT connection stack trace:\n$safeStackTrace');
+  void _resetDisconnectedState() {
+    _heartbeatTimer?.cancel();
+    _updatesSubscription?.cancel();
+    _updatesSubscription = null;
+    _listeningClient = null;
+    _hasSubscribedInitial = false;
+    final client = _client;
+    _detachClientCallbacks(client);
+    try {
+      client?.disconnect();
+    } catch (_) {}
+    _client = null;
+    _isConnected = false;
+    _isDeviceOnline = false;
+    notifyListeners();
   }
 
   Future<void> _loadLastStatus() async {
@@ -208,13 +291,7 @@ class MQTTService with ChangeNotifier {
   }
 
   void disconnect() {
-    _heartbeatTimer?.cancel();
-    _updatesSubscription?.cancel();
-    _updatesSubscription = null;
-    _client?.disconnect();
-    _isConnected = false;
-    _isDeviceOnline = false;
-    notifyListeners();
+    _resetDisconnectedState();
   }
 
   void publish(String topic, String message) {
@@ -297,30 +374,26 @@ class MQTTService with ChangeNotifier {
   void onAutoReconnect() {
     _isConnected = false;
     _isDeviceOnline = false;
-    _heartbeatTimer?.cancel();
-    notifyListeners();
-  }
-
-  void onConnected() {
-    _listenForUpdates();
-    _isConnected = true;
-    // Subscribe ke semua topik status, GPS, dan trip ESP32
-    _client?.subscribe('iot/status/device', MqttQos.atLeastOnce);
-    _client?.subscribe('iot/status/power', MqttQos.atLeastOnce);
-    _client?.subscribe('iot/status/alarm', MqttQos.atLeastOnce);
-    _client?.subscribe('iot/status/seat', MqttQos.atLeastOnce);
-    _client?.subscribe('iot/status/fuel', MqttQos.atLeastOnce);
-    _client?.subscribe('iot/status/starter', MqttQos.atLeastOnce);
-    _client?.subscribe('iot/gps', MqttQos.atLeastOnce);
-    _client?.subscribe('iot/location', MqttQos.atLeastOnce);
-    _client?.subscribe('iot/status/gps', MqttQos.atLeastOnce);
-    _client?.subscribe('iot/trip', MqttQos.atLeastOnce);
-    _client?.subscribe('iot/status/trip', MqttQos.atLeastOnce);
     notifyListeners();
   }
 
   void onAutoReconnected() {
     _isConnected = true;
+    _lastError = null;
+    _attachUpdatesListener(_client);
+    if (!_hasSubscribedInitial) {
+      _subscribeAllTopics(_client);
+    }
+    notifyListeners();
+  }
+
+  void onConnected() {
+    _isConnected = true;
+    _lastError = null;
+    _attachUpdatesListener(_client);
+    if (!_hasSubscribedInitial) {
+      _subscribeAllTopics(_client);
+    }
     notifyListeners();
   }
 
@@ -329,5 +402,17 @@ class MQTTService with ChangeNotifier {
     _isConnected = false;
     _isDeviceOnline = false;
     notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _heartbeatTimer?.cancel();
+    _updatesSubscription?.cancel();
+    _updatesSubscription = null;
+    _listeningClient = null;
+    _detachClientCallbacks(_client);
+    _client?.disconnect();
+    _client = null;
+    super.dispose();
   }
 }
