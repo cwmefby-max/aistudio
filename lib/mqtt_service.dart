@@ -319,8 +319,7 @@ class MQTTService with ChangeNotifier {
       final connMess = MqttConnectMessage()
           .withClientIdentifier(resolvedClientId)
           .keepAliveFor(20)
-          .startClean()
-          .withWillQos(MqttQos.atLeastOnce);
+          .startClean();
 
       client.connectionMessage = connMess;
 
