@@ -52,7 +52,9 @@ class MQTTService with ChangeNotifier {
 
   String _activeClientId = generateClientId();
   String _statusPower = "OFF";
+  String? _statusLock;
   String _statusAlarm = "OFF";
+  String _statusCall = "OFF";
   String _statusSeat = "OFF";
   String _statusFuel = "OFF";
   String _statusStarter = "OFF";
@@ -81,7 +83,9 @@ class MQTTService with ChangeNotifier {
   bool get hasSavedConfiguration => _hasSavedConfiguration;
   MqttConnectionConfig get configuration => _configuration;
   String get statusPower => _statusPower;
+  String? get statusLock => _statusLock;
   String get statusAlarm => _statusAlarm;
+  String get statusCall => _statusCall;
   String get statusSeat => _statusSeat;
   String get statusFuel => _statusFuel;
   String get statusStarter => _statusStarter;
@@ -148,7 +152,9 @@ class MQTTService with ChangeNotifier {
     }
     client.subscribe('iot/status/device', MqttQos.atLeastOnce);
     client.subscribe('iot/status/power', MqttQos.atLeastOnce);
+    client.subscribe('iot/status/lock', MqttQos.atLeastOnce);
     client.subscribe('iot/status/alarm', MqttQos.atLeastOnce);
+    client.subscribe('iot/status/call', MqttQos.atLeastOnce);
     client.subscribe('iot/status/seat', MqttQos.atLeastOnce);
     client.subscribe('iot/status/fuel', MqttQos.atLeastOnce);
     client.subscribe('iot/status/starter', MqttQos.atLeastOnce);
@@ -177,8 +183,12 @@ class MQTTService with ChangeNotifier {
       if (topic == 'iot/status/power') {
         _statusPower = trimmedPayload;
         _saveLastStatus('lastStatus', _statusPower);
+      } else if (topic == 'iot/status/lock') {
+        _statusLock = normalizedPayload;
       } else if (topic == 'iot/status/alarm') {
         _statusAlarm = trimmedPayload;
+      } else if (topic == 'iot/status/call') {
+        _statusCall = trimmedPayload;
       } else if (topic == 'iot/status/seat') {
         _statusSeat = trimmedPayload;
       } else if (topic == 'iot/status/fuel') {
@@ -439,12 +449,22 @@ class MQTTService with ChangeNotifier {
     _resetDisconnectedState();
   }
 
-  void publish(String topic, String message) {
+  bool publish(String topic, String message) {
     if (_client?.connectionStatus?.state == MqttConnectionState.connected) {
       final builder = MqttClientPayloadBuilder();
       builder.addString(message);
       _client?.publishMessage(topic, MqttQos.atLeastOnce, builder.payload!);
+      return true;
     }
+    return false;
+  }
+
+  bool triggerCallMode() {
+    return publish('iot/call', 'TRIGGER');
+  }
+
+  bool setLockState(bool locked) {
+    return publish('iot/lock', locked ? 'LOCKED' : 'UNLOCK');
   }
 
   void _parseEspCoordinates(String payload) {

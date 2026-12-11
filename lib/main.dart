@@ -88,6 +88,7 @@ class _MainNavigatorState extends State<MainNavigator>
   bool isRouteActive = false;
   bool isFocusActive = false;
   bool isCompassActive = false;
+  MQTTService? _mqttService;
 
   // Location & Map states preserved from GitHub repo
   String _currentAddress = 'Mencari lokasi...';
@@ -760,6 +761,12 @@ class _MainNavigatorState extends State<MainNavigator>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final mqttService = Provider.of<MQTTService>(context);
+    if (!identical(_mqttService, mqttService)) {
+      _mqttService?.removeListener(_handleMqttStateChange);
+      _mqttService = mqttService;
+      _mqttService?.addListener(_handleMqttStateChange);
+    }
     if (!_assetsPrecached) {
       _assetsPrecached = true;
       for (final assetPath in const [
@@ -772,6 +779,19 @@ class _MainNavigatorState extends State<MainNavigator>
         precacheImage(AssetImage(assetPath), context);
       }
     }
+  }
+
+  void _handleMqttStateChange() {
+    final statusLock = _mqttService?.statusLock;
+    final nextLocked = switch (statusLock) {
+      'LOCKED' => true,
+      'UNLOCK' => false,
+      _ => null,
+    };
+    if (nextLocked == null || nextLocked == isLocked || !mounted) return;
+
+    setState(() => isLocked = nextLocked);
+    unawaited(_saveButtonState('isLocked', nextLocked));
   }
 
   @override
@@ -805,6 +825,7 @@ class _MainNavigatorState extends State<MainNavigator>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _mqttService?.removeListener(_handleMqttStateChange);
     _vehicleInfoTimer?.cancel();
     _seatImageTimer?.cancel();
     _fuelImageTimer?.cancel();
@@ -1068,7 +1089,7 @@ class _MainNavigatorState extends State<MainNavigator>
       (viewportWidth * 0.372).clamp(104.0, 175.0),
       heroHeight * 0.49,
     );
-    final double bikeWidth = (viewportWidth * 0.96).clamp(300.0, 440.0);
+    final double bikeWidth = (viewportWidth * 1.04).clamp(320.0, 480.0);
     final double bikeHeight = (heroHeight * 0.78).clamp(192.0, 310.0);
     final bool canSwipeToStart =
         isRelayOn && !isDeviceOffline && !_isStarterRiding;
@@ -1123,7 +1144,8 @@ class _MainNavigatorState extends State<MainNavigator>
 
           // Interactive swipeable motorcycle layer (drag right when Power ON to trigger Starter)
           Positioned(
-            right: -4,
+            left: 0,
+            right: 0,
             bottom: 0,
             width: bikeWidth,
             height: bikeHeight,
@@ -1209,7 +1231,7 @@ class _MainNavigatorState extends State<MainNavigator>
                       Image.asset(
                         path,
                         fit: BoxFit.contain,
-                        alignment: Alignment.bottomRight,
+                        alignment: Alignment.bottomCenter,
                         gaplessPlayback: true,
                         errorBuilder: (context, error, stackTrace) {
                           return CustomPaint(
@@ -1232,7 +1254,7 @@ class _MainNavigatorState extends State<MainNavigator>
             Positioned(
               left: 0,
               right: 0,
-              bottom: 10,
+              bottom: 18,
               child: IgnorePointer(
                 child: Opacity(
                   opacity: (1.0 - (_bikeDragOffsetX / 95.0)).clamp(0.0, 1.0),
@@ -1266,7 +1288,7 @@ class _MainNavigatorState extends State<MainNavigator>
                                 'Slide to Start',
                                 style: GoogleFonts.plusJakartaSans(
                                   color: Colors.white,
-                                  fontSize: 12.5,
+                                  fontSize: 14,
                                   fontWeight: FontWeight.w600,
                                   letterSpacing: 0.15,
                                   shadows: const [
@@ -1285,7 +1307,7 @@ class _MainNavigatorState extends State<MainNavigator>
                               child: const Icon(
                                 Icons.chevron_right_rounded,
                                 color: Colors.white,
-                                size: 17,
+                                size: 20,
                                 shadows: [
                                   Shadow(
                                     color: Color(0xD8000000),
@@ -1575,7 +1597,6 @@ class _MainNavigatorState extends State<MainNavigator>
           // 1. Lock / Unlock (toggle)
           Expanded(
             child: _UnitTapControlButton(
-              tooltip: isLocked ? 'Unlock (iot/lock)' : 'Lock (iot/lock)',
               height: height,
               isDisabled: lockDisabled,
               isActive: !isLocked,
@@ -1583,10 +1604,7 @@ class _MainNavigatorState extends State<MainNavigator>
                 if (!isRelayOn && !isDeviceOffline) {
                   _vibrateInstan();
                   final newState = !isLocked;
-                  mqttService.publish(
-                    'iot/lock',
-                    newState ? 'LOCKED' : 'UNLOCK',
-                  );
+                  if (!mqttService.setLockState(newState)) return;
                   setState(() {
                     isLocked = newState;
                   });
@@ -1603,23 +1621,17 @@ class _MainNavigatorState extends State<MainNavigator>
             ),
           ),
 
-          // 2. Seat (hold trigger matching repo)
+          // 2. Seat
           Expanded(
             child: _UnitHoldControlButton(
-              tooltip: 'Buka Jok (iot/seat)',
               height: height,
               isDisabled: seatDisabled,
               isActive: isSeatActive,
-              onHoldChanged: (val) {
+              onTap: () {
                 if (!isRelayOn && !isDeviceOffline) {
-                  if (val) {
-                    _vibrateInstan();
-                    mqttService.publish('iot/seat', 'TRIGGER');
-                    _triggerSeatImagePreview();
-                  }
-                  setState(() {
-                    isSeatActive = val;
-                  });
+                  _vibrateInstan();
+                  mqttService.publish('iot/seat', 'TRIGGER');
+                  _triggerSeatImagePreview();
                 }
               },
               child: CustomPaint(
@@ -1631,19 +1643,19 @@ class _MainNavigatorState extends State<MainNavigator>
             ),
           ),
 
-          // 3. Call (same blink/hero/image logic as Alarm, 2 blinks + brief pause)
+          // 3. Call
           Expanded(
             child: _UnitHoldControlButton(
-              tooltip: 'Call Mode (iot/call)',
               height: height,
               isDisabled: callDisabled,
               isActive: false,
-              onHoldChanged: (val) {
+              onTap: () {
                 if (!isRelayOn && !isDeviceOffline) {
-                  if (val && !_isCallAnimating) {
+                  if (!_isCallAnimating) {
                     _vibrateInstan();
-                    mqttService.publish('iot/call', 'TRIGGER');
-                    unawaited(_triggerCallAnimation());
+                    if (mqttService.triggerCallMode()) {
+                      unawaited(_triggerCallAnimation());
+                    }
                   }
                 }
               },
@@ -1658,23 +1670,17 @@ class _MainNavigatorState extends State<MainNavigator>
             ),
           ),
 
-          // 4. Fuel (hold trigger matching repo)
+          // 4. Fuel
           Expanded(
             child: _UnitHoldControlButton(
-              tooltip: 'Buka Tangki BBM (iot/fuel)',
               height: height,
               isDisabled: fuelDisabled,
               isActive: isFuelActive,
-              onHoldChanged: (val) {
+              onTap: () {
                 if (!isRelayOn && !isDeviceOffline) {
-                  if (val) {
-                    _vibrateInstan();
-                    mqttService.publish('iot/fuel', 'TRIGGER');
-                    _triggerFuelImagePreview();
-                  }
-                  setState(() {
-                    isFuelActive = val;
-                  });
+                  _vibrateInstan();
+                  mqttService.publish('iot/fuel', 'TRIGGER');
+                  _triggerFuelImagePreview();
                 }
               },
               child: CustomPaint(
@@ -1689,9 +1695,6 @@ class _MainNavigatorState extends State<MainNavigator>
           // 5. On / Off (toggle relay, requires UNLOCKED)
           Expanded(
             child: _UnitTapControlButton(
-              tooltip: isRelayOn
-                  ? 'Matikan Unit (iot/power)'
-                  : 'Nyalakan Unit (iot/power)',
               height: height,
               isDisabled: powerDisabled,
               isActive: isRelayOn,
@@ -2216,6 +2219,11 @@ class _MainNavigatorState extends State<MainNavigator>
               isDeviceOffline ? 'OFFLINE' : 'ONLINE',
             ),
             _telemetryRow('Last Status Payload', mqttService.statusPower),
+            _telemetryRow(
+              'Lock Status',
+              mqttService.statusLock ?? 'UNKNOWN',
+            ),
+            _telemetryRow('Call Status', mqttService.statusCall),
             _telemetryRow('Lock State', isLocked ? 'LOCKED' : 'UNLOCK'),
             _telemetryRow('Relay Power', isRelayOn ? 'ON' : 'OFF'),
             _telemetryRow(
@@ -2335,7 +2343,6 @@ class _UnitTapControlButton extends StatelessWidget {
   const _UnitTapControlButton({
     required this.child,
     required this.onTap,
-    required this.tooltip,
     this.height = 62,
     this.isActive = false,
     this.isDisabled = false,
@@ -2343,85 +2350,22 @@ class _UnitTapControlButton extends StatelessWidget {
 
   final Widget child;
   final VoidCallback onTap;
-  final String tooltip;
   final double height;
   final bool isActive;
   final bool isDisabled;
 
   @override
   Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: Opacity(
-        opacity: isDisabled ? 0.35 : 1.0,
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            onTap: isDisabled ? null : onTap,
-            borderRadius: BorderRadius.circular(4),
-            splashColor: Colors.white.withValues(alpha: 0.12),
-            highlightColor: Colors.white.withValues(alpha: 0.06),
-            child: SizedBox(
-              height: height,
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  child,
-                  if (isActive && !isDisabled) ...[
-                    const SizedBox(height: 5),
-                    Container(
-                      width: 14,
-                      height: 2,
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF60A5FA),
-                        borderRadius: BorderRadius.circular(1),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _UnitHoldControlButton extends StatelessWidget {
-  const _UnitHoldControlButton({
-    required this.child,
-    required this.onHoldChanged,
-    required this.tooltip,
-    this.height = 62,
-    this.isActive = false,
-    this.isDisabled = false,
-  });
-
-  final Widget child;
-  final ValueChanged<bool> onHoldChanged;
-  final String tooltip;
-  final double height;
-  final bool isActive;
-  final bool isDisabled;
-
-  @override
-  Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: Opacity(
-        opacity: isDisabled ? 0.35 : 1.0,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTapDown: (_) {
-            if (!isDisabled) onHoldChanged(true);
-          },
-          onTapUp: (_) {
-            if (!isDisabled) onHoldChanged(false);
-          },
-          onTapCancel: () {
-            if (!isDisabled) onHoldChanged(false);
-          },
+    return Opacity(
+      opacity: isDisabled ? 0.35 : 1.0,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: isDisabled ? null : onTap,
+          onLongPress: isDisabled ? null : () {},
+          borderRadius: BorderRadius.circular(4),
+          splashColor: Colors.white.withValues(alpha: 0.12),
+          highlightColor: Colors.white.withValues(alpha: 0.06),
           child: SizedBox(
             height: height,
             child: Column(
@@ -2441,6 +2385,54 @@ class _UnitHoldControlButton extends StatelessWidget {
                 ],
               ],
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _UnitHoldControlButton extends StatelessWidget {
+  const _UnitHoldControlButton({
+    required this.child,
+    required this.onTap,
+    this.height = 62,
+    this.isActive = false,
+    this.isDisabled = false,
+  });
+
+  final Widget child;
+  final VoidCallback onTap;
+  final double height;
+  final bool isActive;
+  final bool isDisabled;
+
+  @override
+  Widget build(BuildContext context) {
+    return Opacity(
+      opacity: isDisabled ? 0.35 : 1.0,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: isDisabled ? null : onTap,
+        onLongPress: isDisabled ? null : () {},
+        child: SizedBox(
+          height: height,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              child,
+              if (isActive && !isDisabled) ...[
+                const SizedBox(height: 5),
+                Container(
+                  width: 14,
+                  height: 2,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF60A5FA),
+                    borderRadius: BorderRadius.circular(1),
+                  ),
+                ),
+              ],
+            ],
           ),
         ),
       ),
