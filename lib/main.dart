@@ -1263,27 +1263,16 @@ class _MainNavigatorState extends State<MainNavigator>
                       animation: _slideShimmerController,
                       builder: (context, _) {
                         final double t = _slideShimmerController.value;
-                        final double shimmerShift = -0.6 + (t * 2.2);
                         final double chevronNudge =
                             math.sin(t * 2.0 * math.pi) * 2.5;
+                        final double textNudge =
+                            math.sin(t * 2.0 * math.pi) * 2.0;
 
                         return Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            ShaderMask(
-                              blendMode: BlendMode.srcIn,
-                              shaderCallback: (bounds) {
-                                return LinearGradient(
-                                  begin: Alignment(shimmerShift - 0.55, 0),
-                                  end: Alignment(shimmerShift + 0.55, 0),
-                                  colors: const [
-                                    Color(0xFF6B7280),
-                                    Color(0xFFFFFFFF),
-                                    Color(0xFF6B7280),
-                                  ],
-                                  stops: const [0.0, 0.5, 1.0],
-                                ).createShader(bounds);
-                              },
+                            Transform.translate(
+                              offset: Offset(textNudge, 0),
                               child: Text(
                                 'Slide to Start',
                                 style: GoogleFonts.plusJakartaSans(
