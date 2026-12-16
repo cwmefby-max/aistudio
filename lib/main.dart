@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' show FontFeature;
+import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -78,6 +79,8 @@ class MainNavigator extends StatefulWidget {
 
 class _MainNavigatorState extends State<MainNavigator>
     with WidgetsBindingObserver, TickerProviderStateMixin {
+  bool get _isWebDebugPreview => kIsWeb && kDebugMode;
+
   // Core hardware & UI states preserved from GitHub repo
   bool isLocked = true;
   bool isRelayOn = false;
@@ -142,6 +145,8 @@ class _MainNavigatorState extends State<MainNavigator>
   double _starterExitFromX = 0.0;
   bool _isDraggingBike = false;
   bool _isStarterRiding = false;
+  bool _isPowerSelfCheck = false;
+  late final AnimationController _powerSelfCheckController;
   late final AnimationController _starterSlideController;
   late final AnimationController _bikeSnapController;
   late final AnimationController _slideShimmerController;
@@ -170,6 +175,15 @@ class _MainNavigatorState extends State<MainNavigator>
       vsync: this,
       duration: const Duration(milliseconds: 2200),
     )..repeat();
+
+    _powerSelfCheckController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 4500),
+    )..addStatusListener((status) {
+        if (status == AnimationStatus.completed && mounted) {
+          setState(() => _isPowerSelfCheck = false);
+        }
+      });
 
     _bikeSnapController = AnimationController(
       vsync: this,
@@ -206,7 +220,9 @@ class _MainNavigatorState extends State<MainNavigator>
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final mqttService = Provider.of<MQTTService>(context, listen: false);
-      unawaited(_prepareMqtt(mqttService));
+      if (!_isWebDebugPreview) {
+        unawaited(_prepareMqtt(mqttService));
+      }
       _initializeLocationStream();
     });
 
@@ -214,6 +230,8 @@ class _MainNavigatorState extends State<MainNavigator>
   }
 
   Future<void> _prepareMqtt(MQTTService mqttService) async {
+    if (_isWebDebugPreview) return;
+
     try {
       await mqttService.loadConfiguration();
       if (mqttService.hasSavedConfiguration) {
@@ -628,8 +646,10 @@ class _MainNavigatorState extends State<MainNavigator>
     final prefs = await SharedPreferences.getInstance();
     if (!mounted) return;
     setState(() {
-      isRelayOn = prefs.getBool('isRelayOn') ?? false;
-      isLocked = prefs.getBool('isLocked') ?? true;
+      isRelayOn =
+          _isWebDebugPreview ? false : prefs.getBool('isRelayOn') ?? false;
+      isLocked =
+          _isWebDebugPreview ? true : prefs.getBool('isLocked') ?? true;
       _localDailyTripKm = prefs.getDouble(_todayTripPrefKey()) ?? 0.0;
     });
   }
@@ -649,7 +669,9 @@ class _MainNavigatorState extends State<MainNavigator>
     if (isAlarmAnimating) return;
 
     final mqttService = Provider.of<MQTTService>(context, listen: false);
-    mqttService.publish('iot/alarm', 'TRIGGER');
+    if (!_isWebDebugPreview) {
+      mqttService.publish('iot/alarm', 'TRIGGER');
+    }
 
     for (int i = 0; i < 30; i++) {
       if (!mounted) return;
@@ -694,7 +716,7 @@ class _MainNavigatorState extends State<MainNavigator>
   Future<void> _triggerCallAnimation() async {
     if (_isCallAnimating || isRelayOn) return;
     final mqttService = Provider.of<MQTTService>(context, listen: false);
-    if (!mqttService.isDeviceOnline) return;
+    if (!mqttService.isDeviceOnline && !_isWebDebugPreview) return;
 
     _seatImageTimer?.cancel();
     _fuelImageTimer?.cancel();
@@ -762,7 +784,7 @@ class _MainNavigatorState extends State<MainNavigator>
   void didChangeDependencies() {
     super.didChangeDependencies();
     final mqttService = Provider.of<MQTTService>(context);
-    if (!identical(_mqttService, mqttService)) {
+    if (!_isWebDebugPreview && !identical(_mqttService, mqttService)) {
       _mqttService?.removeListener(_handleMqttStateChange);
       _mqttService = mqttService;
       _mqttService?.addListener(_handleMqttStateChange);
@@ -782,6 +804,8 @@ class _MainNavigatorState extends State<MainNavigator>
   }
 
   void _handleMqttStateChange() {
+    if (_isWebDebugPreview) return;
+
     final statusLock = _mqttService?.statusLock;
     final nextLocked = switch (statusLock) {
       'LOCKED' => true,
@@ -829,6 +853,7 @@ class _MainNavigatorState extends State<MainNavigator>
     _vehicleInfoTimer?.cancel();
     _seatImageTimer?.cancel();
     _fuelImageTimer?.cancel();
+    _powerSelfCheckController.dispose();
     _starterSlideController.dispose();
     _bikeSnapController.dispose();
     _slideShimmerController.dispose();
@@ -944,7 +969,8 @@ class _MainNavigatorState extends State<MainNavigator>
     bool isDeviceOffline,
   ) {
     final double topInset = MediaQuery.paddingOf(context).top;
-    final bool alarmDisabled = isAlarmAnimating || isDeviceOffline;
+    final bool alarmDisabled =
+        isAlarmAnimating || (isDeviceOffline && !_isWebDebugPreview);
 
     return Container(
       padding: EdgeInsets.only(
@@ -967,7 +993,7 @@ class _MainNavigatorState extends State<MainNavigator>
               onPressed: alarmDisabled
                   ? null
                   : () {
-                      _vibrateInstan();
+                      if (!_isWebDebugPreview) _vibrateInstan();
                       _triggerAlarmAnimation();
                     },
               padding: EdgeInsets.zero,
@@ -1066,33 +1092,17 @@ class _MainNavigatorState extends State<MainNavigator>
     required double heroHeight,
     required double viewportWidth,
   }) {
-    final List<String> heroLines = isAlarmAnimating
-        ? const ['ALARM', 'MODE']
-        : _isCallAnimating
-            ? const ['CALL', 'MODE']
-            : _isStarterRiding
-                ? const ['START', 'DRIVING']
-                : isDeviceOffline
-                    ? const ['UNIT', 'OFFLINE']
-                    : _showSeatImage
-                        ? const ['SEAT', 'OPENED']
-                        : _showFuelImage
-                            ? const ['FUEL', 'OPENED']
-                            : isRelayOn
-                                ? const ['READY', 'TO GO']
-                                : isLocked
-                                    ? const ['UNLOCK', 'BIKE']
-                                    : const ['ALL', 'GOOD'];
-
-    final bool isHeroAlertColor = isAlarmOn || _isCallBlinkOn;
+    final bool showOfflineStatus = isDeviceOffline && !_isWebDebugPreview;
     final double headlineSize = math.min(
       (viewportWidth * 0.372).clamp(104.0, 175.0),
       heroHeight * 0.49,
     );
     final double bikeWidth = (viewportWidth * 1.04).clamp(320.0, 480.0);
     final double bikeHeight = (heroHeight * 0.78).clamp(192.0, 310.0);
-    final bool canSwipeToStart =
-        isRelayOn && !isDeviceOffline && !_isStarterRiding;
+    final bool canSwipeToStart = isRelayOn &&
+        (!isDeviceOffline || _isWebDebugPreview) &&
+        !_isStarterRiding &&
+        !_isPowerSelfCheck;
     final double dragTriggerThreshold =
         (viewportWidth * 0.30).clamp(95.0, 140.0);
 
@@ -1114,31 +1124,113 @@ class _MainNavigatorState extends State<MainNavigator>
       child: Stack(
         clipBehavior: Clip.hardEdge,
         children: [
-          // Giant condensed left-aligned headline behind motorcycle (~95% width)
-          Positioned(
-            top: 10,
-            left: viewportWidth * 0.025,
-            child: IgnorePointer(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (final line in heroLines)
-                    Text(
-                      line,
-                      softWrap: false,
-                      style: GoogleFonts.bebasNeue(
-                        color: isHeroAlertColor
-                            ? const Color(0xFFFF7675)
-                            : Colors.white,
-                        fontSize: headlineSize,
-                        fontWeight: FontWeight.w400,
-                        height: 0.82,
-                        letterSpacing: -2.5,
+          Positioned.fill(
+            child: AnimatedBuilder(
+              animation: _powerSelfCheckController,
+              builder: (context, _) {
+                final elapsedMs = _powerSelfCheckController.value * 4500.0;
+                final isScrambling = _isPowerSelfCheck && elapsedMs >= 1000.0;
+                final isSpeedDisplay = _isPowerSelfCheck &&
+                    isRelayOn &&
+                    elapsedMs >= 1000.0 &&
+                    !isAlarmAnimating &&
+                    !_isCallAnimating &&
+                    !_isStarterRiding &&
+                    !showOfflineStatus &&
+                    !_showSeatImage &&
+                    !_showFuelImage;
+                final double scrambleProgress = isScrambling
+                    ? ((elapsedMs - 1000.0) / 3500.0).clamp(0.0, 1.0).toDouble()
+                    : 0.0;
+                final double sweepProgress = scrambleProgress <= 0.5
+                    ? scrambleProgress * 2.0
+                    : (1.0 - scrambleProgress) * 2.0;
+                final speedValue = (sweepProgress * 120).round();
+                final List<String> heroLines;
+                if (isAlarmAnimating) {
+                  heroLines = const ['ALARM', 'MODE'];
+                } else if (_isCallAnimating) {
+                  heroLines = const ['CALL', 'MODE'];
+                } else if (_isStarterRiding) {
+                  heroLines = const ['START', 'DRIVING'];
+                } else if (showOfflineStatus) {
+                  heroLines = const ['UNIT', 'OFFLINE'];
+                } else if (_showSeatImage) {
+                  heroLines = const ['SEAT', 'OPENED'];
+                } else if (_showFuelImage) {
+                  heroLines = const ['FUEL', 'OPENED'];
+                } else if (_isPowerSelfCheck &&
+                    isRelayOn &&
+                    elapsedMs >= 1000.0) {
+                  heroLines = ['$speedValue'];
+                } else if (isRelayOn) {
+                  heroLines = const ['READY', 'TO GO'];
+                } else if (isLocked) {
+                  heroLines = const ['UNLOCK', 'BIKE'];
+                } else {
+                  heroLines = const ['ALL', 'GOOD'];
+                }
+                final Color heroColor = isAlarmOn || _isCallBlinkOn
+                    ? const Color(0xFFFF7675)
+                    : isScrambling
+                        ? Color.lerp(
+                            Colors.grey,
+                            Colors.white,
+                            scrambleProgress,
+                          )!
+                        : Colors.white;
+
+                if (isSpeedDisplay) {
+                  return IgnorePointer(
+                    child: Center(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          heroLines.single,
+                          softWrap: false,
+                          style: GoogleFonts.bebasNeue(
+                            color: heroColor,
+                            fontSize: headlineSize * 2.0,
+                            fontWeight: FontWeight.w400,
+                            height: 0.82,
+                            letterSpacing: -2.5,
+                          ),
+                        ),
                       ),
                     ),
-                ],
-              ),
+                  );
+                }
+
+                return IgnorePointer(
+                  child: Align(
+                    alignment: Alignment.topLeft,
+                    child: Padding(
+                      padding: EdgeInsets.only(
+                        top: 10,
+                        left: viewportWidth * 0.025,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (final line in heroLines)
+                            Text(
+                              line,
+                              softWrap: false,
+                              style: GoogleFonts.bebasNeue(
+                                color: heroColor,
+                                fontSize: headlineSize,
+                                fontWeight: FontWeight.w400,
+                                height: 0.82,
+                                letterSpacing: -2.5,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
             ),
           ),
 
@@ -1147,7 +1239,6 @@ class _MainNavigatorState extends State<MainNavigator>
             left: 0,
             right: 0,
             bottom: 0,
-            width: bikeWidth,
             height: bikeHeight,
             child: GestureDetector(
               behavior: HitTestBehavior.translucent,
@@ -1171,7 +1262,9 @@ class _MainNavigatorState extends State<MainNavigator>
                       if (_bikeDragOffsetX >= dragTriggerThreshold ||
                           velocity >= 480.0) {
                         Vibration.vibrate(duration: 500);
-                        mqttService.publish('iot/starter', 'TRIGGER');
+                        if (!_isWebDebugPreview) {
+                          mqttService.publish('iot/starter', 'TRIGGER');
+                        }
                         _triggerStarterSlideAnimation(_bikeDragOffsetX);
                       } else {
                         _snapBikeBackToRest();
@@ -1250,7 +1343,7 @@ class _MainNavigatorState extends State<MainNavigator>
           ),
 
           // Non-clickable "Slide to Start >" shimmer cue when Power ON
-          if (isRelayOn && !isDeviceOffline && !_isStarterRiding)
+          if (canSwipeToStart)
             Positioned(
               left: 0,
               right: 0,
@@ -1569,11 +1662,14 @@ class _MainNavigatorState extends State<MainNavigator>
     bool isDeviceOffline, {
     double height = 62,
   }) {
-    final bool lockDisabled = isRelayOn || isDeviceOffline;
-    final bool seatDisabled = isRelayOn || isDeviceOffline;
-    final bool callDisabled = isRelayOn || isDeviceOffline;
-    final bool fuelDisabled = isRelayOn || isDeviceOffline;
-    final bool powerDisabled = isLocked || isDeviceOffline;
+    final bool controlsDisabled =
+        isDeviceOffline && !_isWebDebugPreview;
+    final bool lockDisabled = isRelayOn || controlsDisabled;
+    final bool seatDisabled = isRelayOn || controlsDisabled;
+    final bool callDisabled = isRelayOn || controlsDisabled;
+    final bool fuelDisabled = isRelayOn || controlsDisabled;
+    final bool powerDisabled =
+        !_isWebDebugPreview && (isLocked || isDeviceOffline);
 
     return Container(
       height: height,
@@ -1590,14 +1686,20 @@ class _MainNavigatorState extends State<MainNavigator>
               isDisabled: lockDisabled,
               isActive: !isLocked,
               onTap: () {
-                if (!isRelayOn && !isDeviceOffline) {
-                  _vibrateInstan();
+                if (!isRelayOn &&
+                    (!isDeviceOffline || _isWebDebugPreview)) {
+                  if (!_isWebDebugPreview) _vibrateInstan();
                   final newState = !isLocked;
-                  if (!mqttService.setLockState(newState)) return;
+                  if (!_isWebDebugPreview &&
+                      !mqttService.setLockState(newState)) {
+                    return;
+                  }
                   setState(() {
                     isLocked = newState;
                   });
-                  _saveButtonState('isLocked', newState);
+                  if (!_isWebDebugPreview) {
+                    _saveButtonState('isLocked', newState);
+                  }
                 }
               },
               child: CustomPaint(
@@ -1617,9 +1719,12 @@ class _MainNavigatorState extends State<MainNavigator>
               isDisabled: seatDisabled,
               isActive: isSeatActive,
               onTap: () {
-                if (!isRelayOn && !isDeviceOffline) {
-                  _vibrateInstan();
-                  mqttService.publish('iot/seat', 'TRIGGER');
+                if (!isRelayOn &&
+                    (!isDeviceOffline || _isWebDebugPreview)) {
+                  if (!_isWebDebugPreview) {
+                    _vibrateInstan();
+                    mqttService.publish('iot/seat', 'TRIGGER');
+                  }
                   _triggerSeatImagePreview();
                 }
               },
@@ -1639,10 +1744,12 @@ class _MainNavigatorState extends State<MainNavigator>
               isDisabled: callDisabled,
               isActive: false,
               onTap: () {
-                if (!isRelayOn && !isDeviceOffline) {
+                if (!isRelayOn &&
+                    (!isDeviceOffline || _isWebDebugPreview)) {
                   if (!_isCallAnimating) {
-                    _vibrateInstan();
-                    if (mqttService.triggerCallMode()) {
+                    if (!_isWebDebugPreview) _vibrateInstan();
+                    if (_isWebDebugPreview ||
+                        mqttService.triggerCallMode()) {
                       unawaited(_triggerCallAnimation());
                     }
                   }
@@ -1666,9 +1773,12 @@ class _MainNavigatorState extends State<MainNavigator>
               isDisabled: fuelDisabled,
               isActive: isFuelActive,
               onTap: () {
-                if (!isRelayOn && !isDeviceOffline) {
-                  _vibrateInstan();
-                  mqttService.publish('iot/fuel', 'TRIGGER');
+                if (!isRelayOn &&
+                    (!isDeviceOffline || _isWebDebugPreview)) {
+                  if (!_isWebDebugPreview) {
+                    _vibrateInstan();
+                    mqttService.publish('iot/fuel', 'TRIGGER');
+                  }
                   _triggerFuelImagePreview();
                 }
               },
@@ -1688,32 +1798,46 @@ class _MainNavigatorState extends State<MainNavigator>
               isDisabled: powerDisabled,
               isActive: isRelayOn,
               onTap: () {
-                if (!isLocked && !isDeviceOffline) {
-                  _vibrateInstan();
+                if (_isWebDebugPreview ||
+                    (!isLocked && !isDeviceOffline)) {
+                  if (!_isWebDebugPreview) _vibrateInstan();
                   final newState = !isRelayOn;
-                  mqttService.publish('iot/power', newState ? 'ON' : 'OFF');
+                  if (!_isWebDebugPreview) {
+                    mqttService.publish(
+                      'iot/power',
+                      newState ? 'ON' : 'OFF',
+                    );
+                  }
                   if (newState) {
                     _seatImageTimer?.cancel();
                     _fuelImageTimer?.cancel();
+                    _powerSelfCheckController.forward(from: 0.0);
                   } else {
+                    _powerSelfCheckController
+                      ..stop()
+                      ..reset();
                     _starterSlideController.reset();
                     _bikeSnapController.stop();
                   }
                   setState(() {
                     isRelayOn = newState;
                     if (newState) {
+                      _isPowerSelfCheck = true;
                       _showSeatImage = false;
                       _isCallBlinkOn = false;
                       _isCallAnimating = false;
                       _showFuelImage = false;
                     } else {
+                      _isPowerSelfCheck = false;
                       _isStarterRiding = false;
                       _isDraggingBike = false;
                       _bikeDragOffsetX = 0.0;
                       _starterExitFromX = 0.0;
                     }
                   });
-                  _saveButtonState('isRelayOn', newState);
+                  if (!_isWebDebugPreview) {
+                    _saveButtonState('isRelayOn', newState);
+                  }
                 }
               },
               child: CustomPaint(

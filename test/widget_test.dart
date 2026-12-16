@@ -15,6 +15,6 @@ void main() {
       ),
     );
 
-    expect(find.text('State of Charge'), findsOneWidget);
+    expect(find.text('Fuel Level'), findsOneWidget);
   });
 }
